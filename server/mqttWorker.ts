@@ -153,6 +153,24 @@ async function cacheStatusMessage(
   return key;
 }
 
+/** Keeps the latest telemetry snapshot so read tools do not need history. */
+async function cacheTelemetryMessage(
+  deviceTopic: DeviceTopic,
+  envelope: DeviceMessageEnvelope,
+  ttlSeconds: number,
+): Promise<string> {
+  const redis = await getWorkerRedis();
+  const key = deviceMessageKey(
+    deviceTopic.farmId,
+    deviceTopic.deviceId,
+    "telemetry",
+  );
+
+  await redis.set(key, JSON.stringify(envelope), { EX: ttlSeconds });
+
+  return key;
+}
+
 async function setSensorStatus(
   farmId: string,
   deviceId: string,
@@ -311,6 +329,7 @@ export async function startMqttWorker(): Promise<MqttClient> {
         await redis.set(lastSeenKey, now, {
           EX: TELEMETRY_LAST_SEEN_TTL_SECONDS,
         });
+        await cacheTelemetryMessage(deviceTopic, envelope, cacheTtlSeconds);
         await publishTelemetry(envelope);
 
         if (
