@@ -14,7 +14,8 @@
     "db:studio": "prisma studio",
     "mqtt:worker": "tsx server/mqttWorker.ts",
     "ws:server": "tsx server/websocketServer.ts",
-    "simulate:moisture": "node hardware-similator.js"
+    "simulate:moisture": "node hardware-similator.js",
+    "seed:history": "tsx scripts/seed-history.ts"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.127",

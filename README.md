@@ -288,7 +288,10 @@ node -e "console.log(require('bcryptjs').hashSync('change-me', 12))"
 npm run dev
 npm run mqtt:worker
 npm run simulate:moisture   # optional
+npm run seed:history        # optional: 100 telemetry + 100 status records over 7 days
 ```
+
+`npm run seed:history` targets the oldest farm with devices (override with `SEED_FARM_ID=<id>`). Seeded rows are marked in their payloads, so `npm run seed:history -- --clean` removes only demo data. Re-running the seed replaces the previous demo rows.
 
 Open `http://localhost:3000`. In production, use `npm run build && npm run start`, and run the MQTT worker separately. The dashboard streams realtime updates from its own `/api/realtime/stream` route; `npm run ws:server` is optional and not used by the dashboard.
 
