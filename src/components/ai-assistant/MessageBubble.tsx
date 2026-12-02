@@ -1,0 +1,159 @@
+"use client";
+
+import { ConfirmationCard } from "./ConfirmationCard";
+import { Markdown } from "./Markdown";
+import { collectPendingConfirmations } from "./confirmations";
+import { SparkleIcon } from "./icons";
+import type {
+  AssistantMessage,
+  ConfirmationState,
+  PendingConfirmation,
+} from "./types";
+import { isToolRunning, toolLabel } from "./utils";
+
+function TypingDots() {
+  return (
+    <div className="inline-flex items-center gap-1 rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-3 py-2.5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+      <span
+        className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500"
+        style={{ animationDelay: "0ms" }}
+      />
+      <span
+        className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500"
+        style={{ animationDelay: "150ms" }}
+      />
+      <span
+        className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500"
+        style={{ animationDelay: "300ms" }}
+      />
+      <span className="sr-only">Assistant is responding</span>
+    </div>
+  );
+}
+
+function ToolActivityList({ message }: { message: AssistantMessage }) {
+  if (message.tools.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {message.tools.map((tool) => {
+        const failed = tool.state === "output-error" || tool.state === "output-denied";
+        const running = isToolRunning(tool.state);
+
+        return (
+          <span
+            key={tool.toolCallId}
+            title={tool.errorText}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+              failed
+                ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300"
+                : "border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                failed
+                  ? "bg-red-500"
+                  : running
+                    ? "animate-pulse bg-amber-500"
+                    : "bg-emerald-500"
+              }`}
+            />
+            {toolLabel(tool.toolName)}
+            {running ? "…" : ""}
+            {failed ? " — failed" : ""}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+export function MessageBubble({
+  message,
+  isStreaming,
+  confirmationStates,
+  onConfirm,
+  onCancel,
+}: {
+  message: AssistantMessage;
+  isStreaming: boolean;
+  confirmationStates: Record<string, ConfirmationState>;
+  onConfirm: (confirmation: PendingConfirmation) => void;
+  onCancel: (confirmation: PendingConfirmation) => void;
+}) {
+  if (message.role === "user") {
+    return (
+      <article className="flex justify-end">
+        <div className="max-w-[88%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-emerald-600 px-3.5 py-2.5 text-sm leading-relaxed text-white shadow-sm">
+          {message.text}
+        </div>
+      </article>
+    );
+  }
+
+  const confirmations = collectPendingConfirmations(message);
+  const showTyping =
+    isStreaming &&
+    !message.text &&
+    !message.reasoning &&
+    message.tools.length === 0 &&
+    !message.error;
+
+  return (
+    <article className="flex gap-2.5">
+      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">
+        <SparkleIcon className="h-4 w-4" />
+      </div>
+
+      <div className="min-w-0 flex-1 space-y-2">
+        {message.reasoning ? (
+          <details className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400">
+            <summary className="cursor-pointer select-none font-medium">
+              Reasoning
+            </summary>
+            <p className="mt-2 whitespace-pre-wrap">{message.reasoning}</p>
+          </details>
+        ) : null}
+
+        {message.text ? (
+          <div className="rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-3.5 py-2.5 text-slate-700 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+            <Markdown text={message.text} />
+          </div>
+        ) : null}
+
+        <ToolActivityList message={message} />
+
+        {confirmations.map((confirmation) => (
+          <ConfirmationCard
+            key={confirmation.id}
+            confirmation={confirmation}
+            state={confirmationStates[confirmation.id]}
+            disabled={isStreaming}
+            onConfirm={() => onConfirm(confirmation)}
+            onCancel={() => onCancel(confirmation)}
+          />
+        ))}
+
+        {message.error ? (
+          <p
+            role="alert"
+            className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300"
+          >
+            {message.error}
+          </p>
+        ) : null}
+
+        {message.stopped ? (
+          <p className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+            Generation stopped.
+          </p>
+        ) : null}
+
+        {showTyping ? <TypingDots /> : null}
+      </div>
+    </article>
+  );
+}
