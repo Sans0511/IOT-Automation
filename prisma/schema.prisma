@@ -106,6 +106,32 @@ model FarmLayout {
   updatedAt DateTime @updatedAt
 }
 
+model TelemetryRecord {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  farmId     String   @db.ObjectId
+  deviceId   String   @db.ObjectId
+  receivedAt DateTime
+  payload    Json
+  createdAt  DateTime @default(now())
+
+  @@index([farmId, receivedAt])
+  @@index([deviceId, receivedAt])
+  @@index([farmId, deviceId, receivedAt])
+}
+
+model DeviceStatusRecord {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  farmId     String   @db.ObjectId
+  deviceId   String   @db.ObjectId
+  receivedAt DateTime
+  payload    Json
+  createdAt  DateTime @default(now())
+
+  @@index([farmId, receivedAt])
+  @@index([deviceId, receivedAt])
+  @@index([farmId, deviceId, receivedAt])
+}
+
 enum DeviceType {
   VALVE
   MOISTURE_SENSOR

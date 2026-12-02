@@ -88,7 +88,7 @@ export interface IotRecentAlerts {
   note: string;
 }
 
-type DeviceWithFarm = Prisma.DeviceGetPayload<{
+export type DeviceWithFarm = Prisma.DeviceGetPayload<{
   include: { farm: { select: { id: true; name: true; location: true } } };
 }>;
 
@@ -109,7 +109,7 @@ const SEVERITY_ORDER: Record<IotAlertSeverity, number> = {
  * Reuses the same ownership rule as the HTTP APIs: admins see every farm,
  * users only see farms they own.
  */
-async function findAccessibleDevices(
+export async function findAccessibleDevices(
   user: AuthenticatedUser,
   { farmId, deviceId }: DeviceFilter,
 ): Promise<DeviceWithFarm[]> {
@@ -129,9 +129,9 @@ async function findAccessibleDevices(
 /**
  * Reads the latest status and telemetry snapshots from Redis.
  *
- * Telemetry history is not persisted; these are single-value caches written by
- * `server/mqttWorker.ts`. Redis failures degrade to "no data" rather than
- * failing the whole tool call.
+ * These are single-value live caches written by `server/mqttWorker.ts`.
+ * Historical records live in MongoDB and are read by the history tool. Redis
+ * failures degrade to "no data" rather than failing the whole tool call.
  */
 async function readCachedMessages(devices: DeviceWithFarm[]): Promise<{
   status: Map<string, DeviceMessageEnvelope>;
@@ -205,7 +205,7 @@ function toSummary(
   };
 }
 
-async function loadSnapshots(
+export async function loadSnapshots(
   user: AuthenticatedUser,
   filter: DeviceFilter,
 ): Promise<{ snapshots: IotDeviceSnapshot[]; degraded: boolean }> {
@@ -279,7 +279,7 @@ export async function getLatestTelemetry(
     ? "Redis cache is unavailable right now, so live status/telemetry could not be read. No values were invented."
     : snapshots.length === 0
       ? "No accessible device matched this request."
-      : "Only the latest cached snapshot is available per device; raw telemetry history is not stored.";
+      : "This is the latest cached snapshot per device. Use getHistoricalSummary for trends, rain events, or pump/valve runtime.";
 
   return {
     generatedAt: new Date().toISOString(),

@@ -10,6 +10,7 @@ import {
   isControllableDeviceType,
   type DeviceCommand,
 } from "@/lib/device-control";
+import { persistDeviceStatusHistory } from "@/lib/device-history";
 import { COMMAND_STATUS_FRESH_MS, millisecondsToSeconds } from "@/lib/freshness";
 import { logError, logWarn } from "@/lib/logger";
 import { sendDeviceCommand } from "@/lib/mqttClient";
@@ -196,6 +197,16 @@ async function cacheOptimisticCommandStatus(
     millisecondsToSeconds(COMMAND_STATUS_FRESH_MS),
   );
   await publishDeviceStatus(statusEnvelope);
+
+  try {
+    await persistDeviceStatusHistory(statusEnvelope);
+  } catch (error) {
+    logWarn("ai_device_command_history_persist_failed", {
+      deviceId: device.id,
+      farmId: device.farmId,
+      error: errorMessage(error),
+    });
+  }
 }
 
 /**

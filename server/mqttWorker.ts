@@ -4,9 +4,14 @@ import { randomUUID } from "crypto";
 import { connect, type MqttClient } from "mqtt";
 import {
   DEFAULT_CACHE_TTL_SECONDS,
+  DEFAULT_TELEMETRY_HISTORY_SAMPLE_SECONDS,
   STALE_CHECK_INTERVAL_MS,
   TELEMETRY_STALE_MS,
 } from "../src/lib/freshness";
+import {
+  persistDeviceStatusHistory,
+  persistTelemetryHistory,
+} from "../src/lib/device-history";
 import { logError, logInfo, logWarn } from "../src/lib/logger";
 import { getMqttBrokerUrl } from "../src/lib/mqttClient";
 import { getRedis, publishDeviceStatus, publishTelemetry } from "../src/lib/redis";
@@ -24,6 +29,7 @@ const CONNECT_TIMEOUT_MS = 10_000;
 const TELEMETRY_LAST_SEEN_PREFIX = "telemetry:last-seen:";
 const TELEMETRY_LAST_SEEN_PATTERN = /^telemetry:last-seen:([^:]+):([^:]+)$/;
 const TELEMETRY_LAST_SEEN_TTL_SECONDS = DEFAULT_CACHE_TTL_SECONDS;
+const HISTORY_SAMPLE_KEY_PREFIX = "history:telemetry-sample:";
 
 type MessageKind = "status" | "telemetry";
 type RedisClient = Awaited<ReturnType<typeof getRedis>>;
@@ -53,6 +59,31 @@ function getCacheTtlSeconds(): number {
   }
 
   return ttl;
+}
+
+/**
+ * Reads the durable telemetry sample interval once at startup.
+ *
+ * High-frequency telemetry (for example a sensor publishing every second) is
+ * sampled so trend queries over hours or days stay bounded. Status messages are
+ * still recorded in full so pump/valve transitions are not lost.
+ */
+function getHistorySampleSeconds(): number {
+  const raw = process.env.HISTORY_TELEMETRY_SAMPLE_SECONDS;
+
+  if (!raw) {
+    return DEFAULT_TELEMETRY_HISTORY_SAMPLE_SECONDS;
+  }
+
+  const seconds = Number(raw);
+
+  if (!Number.isInteger(seconds) || seconds < 5 || seconds > 3_600) {
+    throw new Error(
+      "HISTORY_TELEMETRY_SAMPLE_SECONDS must be an integer between 5 and 3600",
+    );
+  }
+
+  return seconds;
 }
 
 /** Extracts farm, device, and message kind from an inbound MQTT topic. */
@@ -150,14 +181,25 @@ async function cacheStatusMessage(
 
   await redis.set(key, JSON.stringify(envelope), { EX: ttlSeconds });
 
+  try {
+    await persistDeviceStatusHistory(envelope);
+  } catch (error) {
+    logError("mqtt_status_history_persist_failed", {
+      farmId: deviceTopic.farmId,
+      deviceId: deviceTopic.deviceId,
+      error: errorMessage(error),
+    });
+  }
+
   return key;
 }
 
-/** Keeps the latest telemetry snapshot so read tools do not need history. */
+/** Keeps the latest telemetry snapshot and appends a durable history record. */
 async function cacheTelemetryMessage(
   deviceTopic: DeviceTopic,
   envelope: DeviceMessageEnvelope,
   ttlSeconds: number,
+  historySampleSeconds: number,
 ): Promise<string> {
   const redis = await getWorkerRedis();
   const key = deviceMessageKey(
@@ -167,6 +209,27 @@ async function cacheTelemetryMessage(
   );
 
   await redis.set(key, JSON.stringify(envelope), { EX: ttlSeconds });
+
+  const sampleKey = `${HISTORY_SAMPLE_KEY_PREFIX}${deviceTopic.farmId}:${deviceTopic.deviceId}`;
+  const shouldPersist = await redis.set(sampleKey, "1", {
+    NX: true,
+    EX: historySampleSeconds,
+  });
+
+  if (shouldPersist !== null) {
+    try {
+      await persistTelemetryHistory(envelope);
+    } catch (error) {
+      // Let the next message retry rather than suppressing history for a whole
+      // sample interval because of one transient write failure.
+      await redis.del(sampleKey).catch(() => undefined);
+      logError("mqtt_telemetry_history_persist_failed", {
+        farmId: deviceTopic.farmId,
+        deviceId: deviceTopic.deviceId,
+        error: errorMessage(error),
+      });
+    }
+  }
 
   return key;
 }
@@ -269,6 +332,7 @@ function markStaleSensors(cacheTtlSeconds: number): void {
  */
 export async function startMqttWorker(): Promise<MqttClient> {
   const cacheTtlSeconds = getCacheTtlSeconds();
+  const historySampleSeconds = getHistorySampleSeconds();
   const client = connect(getMqttBrokerUrl(), {
     clean: true,
     connectTimeout: CONNECT_TIMEOUT_MS,
@@ -329,7 +393,12 @@ export async function startMqttWorker(): Promise<MqttClient> {
         await redis.set(lastSeenKey, now, {
           EX: TELEMETRY_LAST_SEEN_TTL_SECONDS,
         });
-        await cacheTelemetryMessage(deviceTopic, envelope, cacheTtlSeconds);
+        await cacheTelemetryMessage(
+          deviceTopic,
+          envelope,
+          cacheTtlSeconds,
+          historySampleSeconds,
+        );
         await publishTelemetry(envelope);
 
         if (

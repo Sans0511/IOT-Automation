@@ -15,7 +15,7 @@ A digital twin for farm automation. See your farm on a live visual layout and tu
 | Process | Command | What it does |
 | --- | --- | --- |
 | Web/API/SSE | `npm run dev` locally, Vercel in production | Dashboard, login, APIs, layout editor, device commands, and same-origin `/api/realtime/stream` |
-| MQTT worker | `npm run mqtt:worker` | Runs outside Vercel on a long-lived host; subscribes to cloud MQTT, caches status in Redis, republishes telemetry/status through Redis Pub/Sub, and runs the stale-sensor watchdog |
+| MQTT worker | `npm run mqtt:worker` | Runs outside Vercel on a long-lived host; subscribes to cloud MQTT, caches the latest snapshots in Redis, appends telemetry/status history to MongoDB, republishes through Redis Pub/Sub, and runs the stale-sensor watchdog |
 | Simulator (optional) | `npm run simulate:moisture` | Publishes fake device telemetry/status over MQTT for testing |
 | Legacy WS/health service (optional) | `npm run ws:server` | Optional WebSocket stream on `:3001/ws` with `:3001/health` endpoints; not used by the Vercel dashboard |
 
@@ -27,6 +27,7 @@ flowchart LR
   Devices --> EMQX
   EMQX --> Worker[External MQTT Worker]
   Worker --> Redis[(Redis)]
+  Worker --> Mongo
   Redis --> Next
 ```
 
@@ -192,7 +193,9 @@ The web app needs the publish rule for commands. The external MQTT worker needs 
 
 **Status:** Device or command result → cloud MQTT → external worker → Redis cache and Pub/Sub → `/api/realtime/stream` SSE → dashboard.
 
-**Telemetry:** Device → cloud MQTT → external worker → Redis Pub/Sub → SSE → dashboard. Telemetry is live-only and is not cached as the latest value.
+**Telemetry:** Device → cloud MQTT → external worker → Redis Pub/Sub → SSE → dashboard. The worker also caches the latest telemetry snapshot in Redis for read APIs.
+
+**History:** The worker appends every status message and sampled telemetry (default once per minute, `HISTORY_TELEMETRY_SAMPLE_SECONDS`) to MongoDB. The Copilot reads bounded aggregates from this history for trends, rain events, and pump/valve runtime; history starts when the worker is first deployed with these models.
 
 **Stale watchdog:** The worker checks telemetry last-seen timestamps every 10 seconds. A sensor with no telemetry for 60 seconds is marked `STALE`; when telemetry returns, it is marked `ONLINE`.
 
@@ -228,6 +231,7 @@ The web app needs the publish rule for commands. The external MQTT worker needs 
 | Layout | `GET /api/layout?email=` |
 | Dashboard realtime SSE | `GET /api/realtime/stream?farmId=` |
 | Telemetry SSE | `GET /api/telemetry/stream?farmId=&deviceId=` |
+| Copilot | `POST /api/ai/chat` (access-token cookie, SSE UI message stream) |
 | Admin | `/api/admin/farms`, `/api/admin/farms/{id}/layout` (GET/PUT), `/api/admin/users/{id}` |
 | Optional WS/health service | `GET :3001/health` · `GET :3001/health/ready` only when `npm run ws:server` is running |
 
@@ -313,6 +317,8 @@ JWT_REFRESH_SECRET="different-long-random-value"
 MQTT_BROKER_URL="mqtts://<user>:<password>@<host>:8883"
 MQTT_CACHE_TTL_SECONDS="86400"
 ```
+
+The MQTT worker also reads `HISTORY_TELEMETRY_SAMPLE_SECONDS` (default `60`, valid 5–3600). Status messages are always persisted; only telemetry is sampled. Run `npx prisma db push` once against the shared MongoDB so the `TelemetryRecord` and `DeviceStatusRecord` collections and indexes exist.
 
 If EMQX Cloud TCP `8883` is unavailable, use the WSS fallback in both Vercel and the worker:
 
@@ -401,7 +407,8 @@ mosquitto_pub -h <host> -p 8883 -u <user> -P <pass> -q 1 \
 
 ## Good to know
 
-- Only status is cached in Redis; telemetry is live-only.
+- The latest status and telemetry snapshots are cached in Redis; durable history is stored in MongoDB.
+- History aggregates are sampled and bounded. Long windows summarize the newest records and flag truncation, so treat them as estimates.
 - The dashboard shows the first published farm (oldest first).
 - Deleting or moving a device doesn't update saved layouts. Reopen and republish.
 - One refresh session is stored per user; a new login replaces that stored session and older refresh tokens are rejected.

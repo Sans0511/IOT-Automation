@@ -10,10 +10,12 @@ import {
   serverErrorResponse,
   unauthorizedResponse,
 } from "@/lib/api-helpers";
+import { persistDeviceStatusHistory } from "@/lib/device-history";
+import { COMMAND_STATUS_FRESH_MS, millisecondsToSeconds } from "@/lib/freshness";
+import { logWarn } from "@/lib/logger";
 import { sendDeviceCommand } from "@/lib/mqttClient";
 import { prisma } from "@/lib/prisma";
 import { cacheDeviceStatus, publishDeviceStatus } from "@/lib/redis";
-import { COMMAND_STATUS_FRESH_MS, millisecondsToSeconds } from "@/lib/freshness";
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -87,6 +89,15 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       millisecondsToSeconds(COMMAND_STATUS_FRESH_MS),
     );
     await publishDeviceStatus(statusEnvelope);
+
+    try {
+      await persistDeviceStatusHistory(statusEnvelope);
+    } catch (error) {
+      logWarn("device_command_history_persist_failed", {
+        deviceId: device.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
 
     return NextResponse.json({
       deviceId: device.id,

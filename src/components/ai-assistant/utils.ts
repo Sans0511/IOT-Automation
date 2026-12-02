@@ -75,6 +75,7 @@ export function upsertToolActivity(
 const TOOL_LABELS: Record<string, string> = {
   getDevicesOverview: "Checked device overview",
   getLatestTelemetry: "Read latest telemetry",
+  getHistoricalSummary: "Checked historical trends",
   getRecentAlerts: "Checked recent alerts",
   prepareDeviceCommand: "Prepared device command",
   confirmAndExecuteDeviceCommand: "Executed device command",
