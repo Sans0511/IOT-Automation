@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isStepCount, streamText, type ModelMessage } from "ai";
 import { NextResponse, type NextRequest } from "next/server";
 import type { z } from "zod";
@@ -8,7 +9,7 @@ import {
 } from "@/ai/client";
 import { buildSystemPrompt } from "@/ai/prompts";
 import { consumeDailyAiQuota, quotaResponseHeaders } from "@/ai/rateLimit";
-import { createIoTReadTools } from "@/ai/tools";
+import { createIoTTools } from "@/ai/tools";
 import { aiChatRequestSchema, readMessageText } from "@/ai/types";
 import {
   badRequestResponse,
@@ -101,6 +102,7 @@ export async function POST(request: NextRequest) {
   }));
 
   try {
+    const requestId = randomUUID();
     const result = streamText({
       model: createAiModel(config),
       system: buildSystemPrompt({
@@ -108,13 +110,14 @@ export async function POST(request: NextRequest) {
         thinking: parsed.data.thinking,
       }),
       messages,
-      tools: createIoTReadTools(user),
+      tools: createIoTTools({ user, requestId }),
       stopWhen: isStepCount(MAX_STEPS),
       temperature: config.temperature,
       maxOutputTokens: config.maxOutputTokens,
       onError: ({ error }) => {
         logError("ai_chat_stream_error", {
           userId: user.id,
+          requestId,
           sessionId: parsed.data.sessionId ?? null,
           error: errorMessage(error),
         });

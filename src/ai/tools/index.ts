@@ -1,6 +1,7 @@
 import { tool } from "ai";
 import { z } from "zod";
 import type { AuthenticatedUser } from "@/lib/api-auth";
+import { createDeviceControlTools } from "./device-control";
 import {
   getDevicesOverview,
   getLatestTelemetry,
@@ -66,3 +67,25 @@ export function createIoTReadTools(user: AuthenticatedUser) {
 }
 
 export type IoTReadTools = ReturnType<typeof createIoTReadTools>;
+
+/**
+ * All assistant tools for one chat request.
+ *
+ * Read tools are always available. Control tools are scoped to the caller and
+ * the current request id so a single model turn cannot prepare and execute a
+ * command on its own.
+ */
+export function createIoTTools({
+  user,
+  requestId,
+}: {
+  user: AuthenticatedUser;
+  requestId: string;
+}) {
+  return {
+    ...createIoTReadTools(user),
+    ...createDeviceControlTools({ user, requestId }),
+  };
+}
+
+export type IoTTools = ReturnType<typeof createIoTTools>;
