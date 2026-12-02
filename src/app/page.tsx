@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { connection } from "next/server";
+import { AssistantPanel } from "@/components/ai-assistant/AssistantPanel";
 import { PublishedLayoutPanel } from "@/components/PublishedLayoutPanel";
 import { UserSidebar } from "@/components/UserSidebar";
 import { verifyAccessToken } from "@/lib/api-auth";
@@ -25,6 +26,7 @@ export default async function Home() {
           <PublishedLayoutPanel key={farm?.id ?? "none"} farm={farm} />
         </div>
       </div>
+      {user ? <AssistantPanel farmName={farm?.name ?? null} /> : null}
     </main>
   );
 }
