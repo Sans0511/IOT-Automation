@@ -121,13 +121,15 @@ export type IoTReadTools = ReturnType<typeof createIoTReadTools>;
 export function createIoTTools({
   user,
   requestId,
+  sessionId,
 }: {
   user: AuthenticatedUser;
   requestId: string;
+  sessionId?: string | null;
 }) {
   return {
     ...createIoTReadTools(user),
-    ...createDeviceControlTools({ user, requestId }),
+    ...createDeviceControlTools({ user, requestId, sessionId }),
   };
 }
 

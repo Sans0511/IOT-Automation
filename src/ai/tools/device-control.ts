@@ -10,6 +10,7 @@ import {
   isControllableDeviceType,
   type DeviceCommand,
 } from "@/lib/device-control";
+import { recordAuditLog } from "@/lib/audit-log";
 import { persistDeviceStatusHistory } from "@/lib/device-history";
 import { COMMAND_STATUS_FRESH_MS, millisecondsToSeconds } from "@/lib/freshness";
 import { logError, logWarn } from "@/lib/logger";
@@ -46,6 +47,18 @@ const confirmationIdSchema = z
 interface ControlToolContext {
   user: AuthenticatedUser;
   requestId: string;
+  sessionId?: string | null;
+}
+
+function auditActor(user: AuthenticatedUser, context: ControlToolContext) {
+  return {
+    actorType: "USER" as const,
+    userId: user.id,
+    userEmail: user.email,
+    userRole: user.role,
+    sessionId: context.sessionId ?? null,
+    requestId: context.requestId,
+  };
 }
 
 interface ControllableDevice {
@@ -213,10 +226,9 @@ async function cacheOptimisticCommandStatus(
  * Control tools are created per request so they inherit user scope and the
  * current request id. The request id prevents prepare+execute in one model turn.
  */
-export function createDeviceControlTools({
-  user,
-  requestId,
-}: ControlToolContext) {
+export function createDeviceControlTools(context: ControlToolContext) {
+  const { user, requestId } = context;
+
   return {
     prepareDeviceCommand: tool({
       description:
@@ -235,6 +247,19 @@ export function createDeviceControlTools({
         const found = await findControllableDevice(user, deviceId);
 
         if (!found.ok) {
+          await recordAuditLog({
+            ...auditActor(user, context),
+            source: "AI_CONTROL",
+            action: "device.command.prepare",
+            toolName: "prepareDeviceCommand",
+            deviceId,
+            outcome: "failure",
+            summary: "Device command preparation rejected",
+            input: { deviceId, state },
+            errorCode: found.code,
+            errorMessage: found.error,
+          });
+
           return { ok: false, code: found.code, error: found.error };
         }
 
@@ -263,6 +288,20 @@ export function createDeviceControlTools({
             error: errorMessage(error),
           });
 
+          await recordAuditLog({
+            ...auditActor(user, context),
+            source: "AI_CONTROL",
+            action: "device.command.prepare",
+            toolName: "prepareDeviceCommand",
+            farmId: device.farmId,
+            deviceId: device.id,
+            outcome: "error",
+            summary: "Device command preparation failed",
+            input: { deviceId, state },
+            errorCode: "CONFIRMATION_UNAVAILABLE",
+            errorMessage: errorMessage(error),
+          });
+
           return {
             ok: false,
             code: "CONFIRMATION_UNAVAILABLE",
@@ -270,6 +309,25 @@ export function createDeviceControlTools({
               "Could not create a confirmation request because the confirmation store is unavailable. Do not execute the command.",
           };
         }
+
+        await recordAuditLog({
+          ...auditActor(user, context),
+          source: "AI_CONTROL",
+          action: "device.command.prepare",
+          toolName: "prepareDeviceCommand",
+          farmId: device.farmId,
+          deviceId: device.id,
+          outcome: "success",
+          summary: `Prepared ${commandLabel(state, device.type)} for ${device.name}`,
+          input: { deviceId, state },
+          context: {
+            deviceName: device.name,
+            deviceType: device.type,
+            farmName: device.farm.name,
+            currentState,
+            cacheDegraded: cached.cacheDegraded,
+          },
+        });
 
         return {
           ok: true,
@@ -312,6 +370,7 @@ export function createDeviceControlTools({
         ),
       }),
       execute: async ({ confirmationId, deviceId, state }) => {
+        const startedAt = Date.now();
         const confirmation =
           await consumeDeviceCommandConfirmation(confirmationId);
 
@@ -394,6 +453,26 @@ export function createDeviceControlTools({
             error: errorMessage(error),
           });
 
+          await recordAuditLog({
+            ...auditActor(user, context),
+            source: "AI_CONTROL",
+            action: "device.command",
+            toolName: "confirmAndExecuteDeviceCommand",
+            farmId: device.farmId,
+            deviceId: device.id,
+            outcome: "error",
+            summary: `MQTT publish failed for ${device.name}`,
+            input: { deviceId, state: confirmation.state },
+            context: {
+              deviceName: device.name,
+              deviceType: device.type,
+              confirmationConsumed: true,
+              mqttPublished: false,
+            },
+            errorCode: "MQTT_PUBLISH_FAILED",
+            errorMessage: errorMessage(error),
+          });
+
           return {
             ok: false,
             code: "EXECUTION_FAILED",
@@ -425,6 +504,27 @@ export function createDeviceControlTools({
             error: errorMessage(error),
           });
         }
+
+        await recordAuditLog({
+          ...auditActor(user, context),
+          source: "AI_CONTROL",
+          action: "device.command",
+          toolName: "confirmAndExecuteDeviceCommand",
+          farmId: device.farmId,
+          deviceId: device.id,
+          outcome: "success",
+          summary: `Sent ${commandLabel(confirmation.state, device.type)} to ${device.name}`,
+          input: { deviceId, state: confirmation.state },
+          context: {
+            deviceName: device.name,
+            deviceType: device.type,
+            farmName: device.farm.name,
+            confirmationConsumed: true,
+            mqttPublished: true,
+            statusCached,
+          },
+          durationMs: Date.now() - startedAt,
+        });
 
         return {
           ok: true,

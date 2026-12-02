@@ -111,6 +111,7 @@ Farm creation form with owner assignment.
 - **Farm** belongs to one user.
 - **Device** belongs to one farm.
 - **FarmLayout** is one per farm (canvas `1200x800`, with placements, background items, and flow connections).
+- **AuditLog** records Copilot chat turns, AI tool calls, and device commands with actor, farm/device scope, outcome, and timing. Indexed by `farmId`, `deviceId`, `userId`, `source`, `action`, `requestId`, and `sessionId`, each paired with `createdAt`.
 
 Controllable device types: `PUMP`, `MOTOR_PUMP`, `VALVE`, `SOLENOID_VALVE`.
 
@@ -216,7 +217,63 @@ The web app needs the publish rule for commands. The external MQTT worker needs 
 - **Realtime stream:** Checks access token and farm ownership before opening the SSE connection.
 - **MQTT in production:** Must use `mqtts://` or `wss://` with a username and password. Set least-privilege ACLs on the broker.
 
-**Not built in yet (add at platform level):** rate limiting, CSP/security headers, audit trail.
+**Not built in yet (add at platform level):** rate limiting, CSP/security headers.
+
+---
+
+## Audit log
+
+Every Copilot request and device command writes a best-effort `AuditLog` row to MongoDB. This gives an operator-level trail for “who asked for what, on which farm/device, and what happened” without storing chat history or raw telemetry.
+
+| Source | Action | What is recorded |
+| --- | --- | --- |
+| `AI_CHAT` | `chat.request` | Chat start/completion/abort/failure, model, step count, tool-call count, finish reason, duration |
+| `AI_TOOL` | `tool.call` | Each AI tool call (read or control), sanitized inputs/outputs, outcome, error code/message, tool duration |
+| `AI_CONTROL` | `device.command.prepare` | Prepared pump/valve command intent, device scope, confirmation rejected/unavailable |
+| `AI_CONTROL` | `device.command` | Confirmed command execution, MQTT publish success/failure, cache result |
+| `HTTP_DEVICE_COMMAND` | `device.command` | `POST /api/devices/{id}/command` intent, not-found/forbidden/non-controllable rejection, MQTT success/failure |
+
+Shared fields: `createdAt`, `actorType` (`USER`/`SYSTEM`), `userId`, `userEmail`, `userRole`, `sessionId`, `requestId`, `source`, `action`, `toolName`, `farmId`, `deviceId`, `outcome` (`success`/`failure`/`error`), `summary`, `input`, `context`, `errorCode`, `errorMessage`, and `durationMs`.
+
+**Bounding and redaction**
+
+- Strings are truncated to 500 characters (shorter limits for ids, emails, codes, and summaries).
+- Arrays keep 10 items, objects keep 20 keys, JSON depth is capped at 4, and each payload is capped at 100 nodes; cut content becomes `[TRUNCATED]`.
+- Sensitive object keys (`password`, `secret`, `authorization`, `cookie`, `api_key`, `*_token`, `confirmationId`, and similar) are replaced with `[REDACTED]`.
+- Credentials embedded in URLs, `Bearer` tokens, JWTs, and sensitive query parameters are redacted from strings.
+- Chat messages, raw telemetry payloads, and MQTT credentials are never stored in full.
+
+**Failure isolation:** audit writes go through `recordAuditLog()` in `src/lib/audit-log.ts`, which catches and logs every failure (with a 2-second timeout) and returns `false`. A MongoDB outage or slow audit write cannot fail a command, MQTT publish, SSE stream, or AI response.
+
+**Query examples**
+
+```ts
+// Recent activity for one farm
+await prisma.auditLog.findMany({
+  where: { farmId },
+  orderBy: { createdAt: "desc" },
+  take: 50,
+});
+
+// Everything that touched one pump/valve
+await prisma.auditLog.findMany({
+  where: { deviceId, createdAt: { gte: since } },
+  orderBy: { createdAt: "desc" },
+});
+
+// Failed control attempts
+await prisma.auditLog.findMany({
+  where: { outcome: "error", source: { in: ["AI_CONTROL", "HTTP_DEVICE_COMMAND"] } },
+  orderBy: { createdAt: "desc" },
+});
+```
+
+```js
+// mongosh
+db.AuditLog.find({ farmId: ObjectId("<farmId>") }).sort({ createdAt: -1 }).limit(50)
+```
+
+Rows are not deleted automatically. Add a MongoDB TTL index on `createdAt` (or a scheduled cleanup job) for your retention policy.
 
 ---
 

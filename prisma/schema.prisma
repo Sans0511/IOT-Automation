@@ -132,6 +132,41 @@ model DeviceStatusRecord {
   @@index([farmId, deviceId, receivedAt])
 }
 
+model AuditLog {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  createdAt DateTime @default(now())
+
+  actorType String  @default("USER")
+  userId    String? @db.ObjectId
+  userEmail String?
+  userRole  Role?
+  sessionId String?
+  requestId String?
+
+  source   String
+  action   String
+  toolName String?
+
+  farmId   String? @db.ObjectId
+  deviceId String? @db.ObjectId
+
+  outcome      String
+  summary      String?
+  input        Json?
+  context      Json?
+  errorCode    String?
+  errorMessage String?
+  durationMs   Int?
+
+  @@index([farmId, createdAt])
+  @@index([deviceId, createdAt])
+  @@index([userId, createdAt])
+  @@index([source, createdAt])
+  @@index([action, createdAt])
+  @@index([requestId, createdAt])
+  @@index([sessionId, createdAt])
+}
+
 enum DeviceType {
   VALVE
   MOISTURE_SENSOR

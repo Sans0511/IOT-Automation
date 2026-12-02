@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { canAccessOwner, getAuthenticatedUser } from "@/lib/api-auth";
+import { recordAuditLog } from "@/lib/audit-log";
 import { isControllableDeviceType } from "@/lib/device-control";
 import {
   badRequestResponse,
@@ -49,6 +51,23 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   }
 
   const command = rawCommand.toUpperCase() as "ON" | "OFF";
+  const requestId = randomUUID();
+  const startedAt = Date.now();
+  const auditActor = {
+    actorType: "USER" as const,
+    userId: user.id,
+    userEmail: user.email,
+    userRole: user.role,
+    sessionId: null,
+    requestId,
+  };
+  let deviceAudit: {
+    id: string;
+    name: string;
+    type: string;
+    farmId: string;
+  } | null = null;
+  let mqttPublished = false;
 
   try {
     const device = await prisma.device.findUnique({
@@ -61,14 +80,72 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     });
 
     if (!device || !canAccessOwner(user, device.farm.ownerId)) {
+      await recordAuditLog({
+        ...auditActor,
+        source: "HTTP_DEVICE_COMMAND",
+        action: "device.command",
+        farmId: device?.farm.id ?? null,
+        deviceId: device?.id ?? id,
+        outcome: "failure",
+        summary: "Device command rejected because the device was not found or is not accessible",
+        input: { command },
+        errorCode: device ? "FORBIDDEN" : "NOT_FOUND",
+        durationMs: Date.now() - startedAt,
+      });
+
       return notFoundResponse("Device not found");
     }
 
+    deviceAudit = {
+      id: device.id,
+      name: device.name,
+      type: device.type,
+      farmId: device.farm.id,
+    };
+
     if (!isControllableDeviceType(device.type)) {
+      await recordAuditLog({
+        ...auditActor,
+        source: "HTTP_DEVICE_COMMAND",
+        action: "device.command",
+        farmId: device.farm.id,
+        deviceId: device.id,
+        outcome: "failure",
+        summary: `Device command rejected for non-controllable device ${device.name}`,
+        input: { command },
+        context: { deviceName: device.name, deviceType: device.type },
+        errorCode: "NOT_CONTROLLABLE",
+        durationMs: Date.now() - startedAt,
+      });
+
       return badRequestResponse("This device cannot be switched on or off");
     }
 
-    await sendDeviceCommand(device.farm.id, device.id, { state: command });
+    try {
+      await sendDeviceCommand(device.farm.id, device.id, { state: command });
+      mqttPublished = true;
+    } catch (error) {
+      await recordAuditLog({
+        ...auditActor,
+        source: "HTTP_DEVICE_COMMAND",
+        action: "device.command",
+        farmId: device.farm.id,
+        deviceId: device.id,
+        outcome: "error",
+        summary: `MQTT publish failed for ${device.name}`,
+        input: { command },
+        context: {
+          deviceName: device.name,
+          deviceType: device.type,
+          mqttPublished: false,
+        },
+        errorCode: "MQTT_PUBLISH_FAILED",
+        errorMessage: error instanceof Error ? error.message : String(error),
+        durationMs: Date.now() - startedAt,
+      });
+
+      return serverErrorResponse("Send device command", error);
+    }
 
     const isValve = device.type === "SOLENOID_VALVE" || device.type === "VALVE";
     const statusEnvelope = {
@@ -99,11 +176,50 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       });
     }
 
+    await recordAuditLog({
+      ...auditActor,
+      source: "HTTP_DEVICE_COMMAND",
+      action: "device.command",
+      farmId: device.farm.id,
+      deviceId: device.id,
+      outcome: "success",
+      summary: `Sent ${command} to ${device.name}`,
+      input: { command },
+      context: {
+        deviceName: device.name,
+        deviceType: device.type,
+        mqttPublished,
+        statusCached: true,
+      },
+      durationMs: Date.now() - startedAt,
+    });
+
     return NextResponse.json({
       deviceId: device.id,
       command,
     });
   } catch (error) {
+    await recordAuditLog({
+      ...auditActor,
+      source: "HTTP_DEVICE_COMMAND",
+      action: "device.command",
+      farmId: deviceAudit?.farmId ?? null,
+      deviceId: deviceAudit?.id ?? id,
+      outcome: "error",
+      summary: deviceAudit
+        ? `Device command failed after MQTT publish for ${deviceAudit.name}`
+        : "Device command failed before dispatch",
+      input: { command },
+      context: {
+        deviceName: deviceAudit?.name ?? null,
+        deviceType: deviceAudit?.type ?? null,
+        mqttPublished,
+      },
+      errorCode: mqttPublished ? "POST_COMMAND_FAILED" : "COMMAND_FAILED",
+      errorMessage: error instanceof Error ? error.message : String(error),
+      durationMs: Date.now() - startedAt,
+    });
+
     return serverErrorResponse("Send device command", error);
   }
 }
