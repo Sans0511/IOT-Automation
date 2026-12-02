@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.127",
+    "@ai-sdk/openai-compatible": "^3.0.98",
     "@prisma/client": "6.19.3",
     "ai": "^7.0.187",
     "bcryptjs": "^3.0.3",

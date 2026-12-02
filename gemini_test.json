@@ -1,0 +1,9 @@
+﻿{
+    "model":  "gemini-2.5-flash",
+    "messages":  [
+                     {
+                         "content":  "say hi",
+                         "role":  "user"
+                     }
+                 ]
+}
