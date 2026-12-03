@@ -1,10 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useSpeechRecognition } from "@/hooks/useSpeechRecognition";
+import { useSpeechSynthesis } from "@/hooks/useSpeechSynthesis";
+import { formatIndiaDateTime } from "@/lib/datetime";
+import { appendTranscript } from "@/lib/speech";
 import { MessageBubble } from "./MessageBubble";
 import { collectPendingConfirmations } from "./confirmations";
 import {
   CloseIcon,
+  MicIcon,
   NewChatIcon,
   SendIcon,
   SparkleIcon,
@@ -36,13 +41,8 @@ function quotaTitle(quota: AssistantQuota): string | undefined {
     return undefined;
   }
 
-  const date = new Date(quota.resetAt);
-  return Number.isNaN(date.getTime())
-    ? undefined
-    : `Resets ${date.toLocaleString(undefined, {
-        dateStyle: "medium",
-        timeStyle: "short",
-      })}`;
+  const reset = formatIndiaDateTime(quota.resetAt);
+  return reset === "—" ? undefined : `Resets ${reset}`;
 }
 
 export function AssistantPanel({ farmName }: { farmName: string | null }) {
@@ -65,6 +65,16 @@ export function AssistantPanel({ farmName }: { farmName: string | null }) {
     cancelAction,
     dismissError,
   } = useIoTAssistant();
+
+  const recognition = useSpeechRecognition({
+    onFinalTranscript: (transcript) => {
+      setInput((current) => appendTranscript(current, transcript));
+    },
+  });
+  const speech = useSpeechSynthesis();
+  const abortRecognition = recognition.abort;
+  const stopRecognition = recognition.stop;
+  const stopSpeaking = speech.stop;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -118,6 +128,15 @@ export function AssistantPanel({ farmName }: { farmName: string | null }) {
       element.scrollHeight - element.scrollTop - element.clientHeight < 96;
   }
 
+  useEffect(() => {
+    if (open) {
+      return;
+    }
+
+    abortRecognition();
+    stopSpeaking();
+  }, [open, abortRecognition, stopSpeaking]);
+
   function handleSubmit(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
 
@@ -126,6 +145,8 @@ export function AssistantPanel({ farmName }: { farmName: string | null }) {
     }
 
     const text = input;
+    abortRecognition();
+    stopSpeaking();
     setInput("");
     stickToBottomRef.current = true;
     void sendMessage(text);
@@ -136,13 +157,33 @@ export function AssistantPanel({ farmName }: { farmName: string | null }) {
       return;
     }
 
+    abortRecognition();
+    stopSpeaking();
     stickToBottomRef.current = true;
     void sendMessage(prompt);
   }
 
   function handleConfirm(confirmation: PendingConfirmation) {
+    abortRecognition();
+    stopSpeaking();
     stickToBottomRef.current = true;
     confirmAction(confirmation);
+  }
+
+  function handleClearConversation() {
+    abortRecognition();
+    stopSpeaking();
+    clearConversation();
+  }
+
+  function handleToggleListening() {
+    if (recognition.listening) {
+      stopRecognition();
+      return;
+    }
+
+    stopSpeaking();
+    recognition.start();
   }
 
   if (!open) {
@@ -202,7 +243,7 @@ export function AssistantPanel({ farmName }: { farmName: string | null }) {
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              onClick={clearConversation}
+              onClick={handleClearConversation}
               disabled={messages.length === 0 && !error && !isStreaming}
               className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
             >
@@ -326,6 +367,11 @@ export function AssistantPanel({ farmName }: { farmName: string | null }) {
                   confirmationStates={confirmationStates}
                   onConfirm={handleConfirm}
                   onCancel={cancelAction}
+                  speechSupported={speech.supported}
+                  isSpeaking={speech.speakingId === message.id}
+                  onToggleSpeak={() =>
+                    speech.toggle(message.id, message.text)
+                  }
                 />
               ))}
             </div>
@@ -364,6 +410,78 @@ export function AssistantPanel({ farmName }: { farmName: string | null }) {
           onSubmit={handleSubmit}
           className="border-t border-slate-200 px-3 py-3 dark:border-slate-800"
         >
+          {recognition.error ? (
+            <div
+              role="alert"
+              className="mb-2 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-900/60 dark:bg-amber-950/30"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                  {recognition.error.message}
+                </p>
+                {recognition.error.hint ? (
+                  <p className="mt-0.5 text-[10px] leading-relaxed text-amber-700 dark:text-amber-300">
+                    {recognition.error.hint}
+                  </p>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                onClick={recognition.clearError}
+                aria-label="Dismiss voice input message"
+                className="rounded p-0.5 text-amber-600 transition hover:bg-amber-100 hover:text-amber-800 dark:text-amber-300 dark:hover:bg-amber-950/60"
+              >
+                <CloseIcon className="h-3 w-3" />
+              </button>
+            </div>
+          ) : null}
+
+          {speech.notice ? (
+            <div
+              role="alert"
+              className="mb-2 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-900/60 dark:bg-amber-950/30"
+            >
+              <p className="min-w-0 flex-1 text-[10px] leading-relaxed text-amber-800 dark:text-amber-200">
+                {speech.notice}
+              </p>
+              <button
+                type="button"
+                onClick={speech.dismissNotice}
+                aria-label="Dismiss voice output message"
+                className="rounded p-0.5 text-amber-500 transition hover:bg-amber-100 hover:text-amber-700 dark:text-amber-300 dark:hover:bg-amber-950/60"
+              >
+                <CloseIcon className="h-3 w-3" />
+              </button>
+            </div>
+          ) : null}
+
+          {recognition.listening || recognition.interim ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-2 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 dark:border-emerald-900/60 dark:bg-emerald-950/30"
+            >
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500" />
+              <p className="min-w-0 flex-1 text-[11px] leading-relaxed text-emerald-700 dark:text-emerald-300">
+                <span className="font-semibold">Listening…</span>
+                {recognition.interim ? (
+                  <span className="ml-1 italic">{recognition.interim}</span>
+                ) : (
+                  <span className="ml-1 text-emerald-600/80 dark:text-emerald-300/80">
+                    Speak now.
+                  </span>
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={stopRecognition}
+                className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-950/60"
+              >
+                Stop
+              </button>
+            </div>
+          ) : null}
+
           <div className="flex items-end gap-2">
             <textarea
               value={input}
@@ -380,10 +498,38 @@ export function AssistantPanel({ farmName }: { farmName: string | null }) {
               }}
               rows={2}
               disabled={isStreaming}
-              placeholder="Ask about devices, telemetry, alerts, or commands…"
+              placeholder="Ask about devices, telemetry, or commands…"
               aria-label="Message Farm Copilot"
               className="min-h-11 flex-1 resize-none rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-70 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
             />
+
+            <button
+              type="button"
+              onClick={handleToggleListening}
+              disabled={isStreaming}
+              aria-pressed={recognition.listening}
+              aria-label={
+                recognition.listening ? "Stop voice input" : "Start voice input"
+              }
+              title={
+                recognition.supported
+                  ? recognition.listening
+                    ? "Stop listening"
+                    : "Speak your question"
+                  : "Voice input is not supported in this browser"
+              }
+              className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                recognition.listening
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-600 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                  : "border-slate-300 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              }`}
+            >
+              {recognition.listening ? (
+                <StopIcon className="h-4 w-4" />
+              ) : (
+                <MicIcon className="h-4 w-4" />
+              )}
+            </button>
 
             {isStreaming ? (
               <button
@@ -406,7 +552,7 @@ export function AssistantPanel({ farmName }: { farmName: string | null }) {
             )}
           </div>
 
-          <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-slate-400 dark:text-slate-500">
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[10px] text-slate-400 dark:text-slate-500">
             <span>Enter to send · Shift+Enter for a new line</span>
             <span>Device actions need confirmation</span>
           </div>

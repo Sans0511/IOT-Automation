@@ -7,6 +7,7 @@
  */
 
 import { RequestTimeoutError } from "./client-request";
+import { formatIndiaDateTime } from "./datetime";
 
 export interface ClientErrorNotice {
   message: string;
@@ -22,16 +23,8 @@ export function formatResetTime(value: string | null): string | null {
     return null;
   }
 
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return null;
-  }
-
-  return date.toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
+  const formatted = formatIndiaDateTime(value);
+  return formatted === "—" ? null : formatted;
 }
 
 export function describeNetworkFailure(error?: unknown): ClientErrorNotice {

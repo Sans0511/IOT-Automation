@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { formatIndiaTime } from "@/lib/datetime";
 import {
   parseDeviceMessageEnvelope,
   type DeviceMessageEnvelope,
@@ -290,7 +291,7 @@ export function TelemetryMonitor() {
                     {event.topic}
                   </span>
                   <span className="shrink-0 text-xs text-slate-400">
-                    {new Date(event.receivedAt).toLocaleTimeString()}
+                    {formatIndiaTime(event.receivedAt)}
                   </span>
                 </div>
                 <pre className="mt-2 overflow-x-auto text-slate-800 dark:text-slate-200">

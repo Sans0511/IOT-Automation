@@ -1,5 +1,6 @@
 "use client";
 
+import { formatIndiaDateTime } from "@/lib/datetime";
 import type { SafetyConditionView, SafetyNotice } from "./types";
 
 const TONE_CLASS: Record<
@@ -58,7 +59,7 @@ function ConditionList({
           ) : null}
           {condition.observedAt ? (
             <p className="mt-0.5 text-[10px] text-slate-400 dark:text-slate-500">
-              Observed {new Date(condition.observedAt).toLocaleString()}
+              Observed {formatIndiaDateTime(condition.observedAt)}
             </p>
           ) : null}
         </li>

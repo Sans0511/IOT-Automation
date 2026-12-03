@@ -7,6 +7,7 @@ import {
   fetchWithTimeout,
   RequestTimeoutError,
 } from "@/lib/client-request";
+import { fetchWithSessionRetry } from "@/lib/client-session";
 import {
   buildApiHistory,
   confirmationToPrompt,
@@ -112,7 +113,10 @@ export function useIoTAssistant() {
     };
   }, []);
 
-  async function sendMessage(rawText: string): Promise<void> {
+  async function sendMessage(
+    rawText: string,
+    displayText?: string,
+  ): Promise<void> {
     const text = rawText.trim();
 
     if (!text || streamingRef.current) {
@@ -125,6 +129,7 @@ export function useIoTAssistant() {
       id: createId("user"),
       role: "user",
       text,
+      displayText: displayText?.trim() || undefined,
       reasoning: "",
       tools: [],
     };
@@ -181,9 +186,8 @@ export function useIoTAssistant() {
     }, AI_HEADER_TIMEOUT_MS);
 
     try {
-      const response = await fetch("/api/ai/chat", {
+      const response = await fetchWithSessionRetry("/api/ai/chat", {
         method: "POST",
-        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           messages: history,
@@ -329,7 +333,15 @@ export function useIoTAssistant() {
       ...current,
       [confirmation.id]: "confirmed",
     }));
-    void sendMessage(confirmationToPrompt(confirmation));
+
+    // The API needs the exact token, device, and state. The user only sees a
+    // short confirmation because the confirmation card supplies those values.
+    const label = confirmation.requestedLabel;
+    const displayText = `Confirmed: ${label.charAt(0).toUpperCase()}${label.slice(
+      1,
+    )} ${confirmation.deviceName} on ${confirmation.farmName}.`;
+
+    void sendMessage(confirmationToPrompt(confirmation), displayText);
   }
 
   function cancelAction(confirmation: PendingConfirmation): void {

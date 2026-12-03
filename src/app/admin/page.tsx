@@ -1,19 +1,11 @@
 import { connection } from "next/server";
 import { Pagination } from "@/components/Pagination";
+import { formatIndiaDate } from "@/lib/datetime";
 import { prisma } from "@/lib/prisma";
 
 export const instant = false;
 
 const PAGE_SIZE = 10;
-const DATE_FORMAT = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  year: "numeric",
-});
-
-function formatDate(value: Date): string {
-  return DATE_FORMAT.format(value);
-}
 
 export default async function AdminPage({
   searchParams,
@@ -144,7 +136,7 @@ export default async function AdminPage({
                       {farm._count.devices}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
-                      {formatDate(farm.createdAt)}
+                      {formatIndiaDate(farm.createdAt)}
                     </td>
                   </tr>
                 ))

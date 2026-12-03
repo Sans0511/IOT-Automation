@@ -279,7 +279,13 @@ export function parseSafetyNotice(tool: ToolActivity): SafetyNotice | null {
   return null;
 }
 
-/** Explicit confirmation text sent as the next user turn. */
+/**
+ * Protocol text sent to the API as the next user turn.
+ *
+ * This is intentionally hidden from the chat UI; the user sees a short
+ * "Confirmed: ..." message instead. The exact IDs stay in the API history so
+ * the assistant can execute the command without asking the user to copy them.
+ */
 export function confirmationToPrompt(
   confirmation: PendingConfirmation,
 ): string {

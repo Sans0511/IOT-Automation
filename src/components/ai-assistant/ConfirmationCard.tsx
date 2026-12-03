@@ -177,13 +177,13 @@ export function ConfirmationCard({
         </p>
       ) : warnings.length > 0 ? (
         <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-          Review the safety warnings above. Nothing has been executed yet;
-          confirming sends a new request with this single-use token.
+          Review the safety warnings above, then click Confirm &amp; Execute.
+          You don&apos;t need to copy any IDs.
         </p>
       ) : (
         <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-          Nothing has been executed yet. Confirming sends a new request with
-          this single-use token.
+          Nothing has been executed yet. Click Confirm &amp; Execute to send it.
+          You don&apos;t need to copy any IDs.
         </p>
       )}
 

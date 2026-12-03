@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { IndiaClock } from "@/components/IndiaClock";
 import { LogoutButton } from "@/components/LogoutButton";
 
 interface NavItem {
@@ -56,6 +57,8 @@ export function UserSidebar({
             {farmName}
           </p>
         </div>
+
+        <IndiaClock className="mt-2 hidden rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 lg:block dark:border-slate-800 dark:bg-slate-950" />
 
         <nav className="mt-8 hidden lg:block" aria-label="User navigation">
           <p className="px-3 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">

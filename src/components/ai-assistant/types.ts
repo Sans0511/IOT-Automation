@@ -24,6 +24,11 @@ export interface AssistantMessage {
   id: string;
   role: AssistantRole;
   text: string;
+  /**
+   * Friendly text shown in the chat when `text` carries protocol details the
+   * user should not see, such as single-use device confirmation IDs.
+   */
+  displayText?: string;
   reasoning: string;
   tools: ToolActivity[];
   /** A stream-level or request-level error shown inline with this message. */

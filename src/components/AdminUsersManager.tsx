@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
+import { formatIndiaDate } from "@/lib/datetime";
 
 type UserRole = "ADMIN" | "USER";
 
@@ -16,12 +17,6 @@ export interface AdminUserRow {
 
 const FIELD_CLASS =
   "w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-sm outline-none transition focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 dark:border-slate-700 dark:bg-slate-950 dark:text-white";
-
-const DATE_FORMAT = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  year: "numeric",
-});
 
 const PASSWORD_SETS = [
   "ABCDEFGHJKLMNPQRSTUVWXYZ",
@@ -210,7 +205,7 @@ export function AdminUsersManager({
                       {user.farmCount}
                     </td>
                     <td className="whitespace-nowrap px-6 py-3 text-slate-500 dark:text-slate-400">
-                      {DATE_FORMAT.format(new Date(user.createdAt))}
+                      {formatIndiaDate(user.createdAt)}
                     </td>
                     <td className="px-6 py-3">
                       <div className="flex justify-end gap-2">

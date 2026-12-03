@@ -10,9 +10,9 @@ import {
 } from "@/lib/client-errors";
 import {
   computeReconnectDelay,
-  fetchWithTimeout,
   MAX_RECONNECT_ATTEMPTS,
 } from "@/lib/client-request";
+import { fetchWithSessionRetry } from "@/lib/client-session";
 import {
   getToggleDeviceCommand,
   isControllableDeviceType,
@@ -294,11 +294,10 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
     setCommandError(null);
 
     try {
-      const response = await fetchWithTimeout(
+      const response = await fetchWithSessionRetry(
         `/api/devices/${encodeURIComponent(target.device.id)}/command`,
         {
           method: "POST",
-          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ command: target.command }),
           signal: controller.signal,

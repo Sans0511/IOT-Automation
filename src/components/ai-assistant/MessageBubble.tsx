@@ -7,7 +7,7 @@ import {
   collectPendingConfirmations,
   parseSafetyNotice,
 } from "./confirmations";
-import { SparkleIcon } from "./icons";
+import { SparkleIcon, SpeakerIcon, SpeakerMutedIcon } from "./icons";
 import type {
   AssistantMessage,
   ConfirmationState,
@@ -81,18 +81,24 @@ export function MessageBubble({
   confirmationStates,
   onConfirm,
   onCancel,
+  speechSupported,
+  isSpeaking,
+  onToggleSpeak,
 }: {
   message: AssistantMessage;
   isStreaming: boolean;
   confirmationStates: Record<string, ConfirmationState>;
   onConfirm: (confirmation: PendingConfirmation) => void;
   onCancel: (confirmation: PendingConfirmation) => void;
+  speechSupported: boolean;
+  isSpeaking: boolean;
+  onToggleSpeak: () => void;
 }) {
   if (message.role === "user") {
     return (
       <article className="flex justify-end">
         <div className="max-w-[88%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-emerald-600 px-3.5 py-2.5 text-sm leading-relaxed text-white shadow-sm">
-          {message.text}
+          {message.displayText ?? message.text}
         </div>
       </article>
     );
@@ -128,6 +134,34 @@ export function MessageBubble({
         {message.text ? (
           <div className="rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-3.5 py-2.5 text-slate-700 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
             <Markdown text={message.text} />
+
+            {speechSupported && !isStreaming ? (
+              <div className="mt-2 flex justify-end border-t border-slate-100 pt-2 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={onToggleSpeak}
+                  aria-pressed={isSpeaking}
+                  aria-label={
+                    isSpeaking
+                      ? "Stop reading this answer aloud"
+                      : "Read this answer aloud"
+                  }
+                  title={isSpeaking ? "Stop reading" : "Read aloud"}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                    isSpeaking
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                      : "border-slate-200 bg-slate-50 text-slate-500 hover:border-slate-300 hover:text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400 dark:hover:border-slate-600 dark:hover:text-slate-200"
+                  }`}
+                >
+                  {isSpeaking ? (
+                    <SpeakerMutedIcon className="h-3.5 w-3.5" />
+                  ) : (
+                    <SpeakerIcon className="h-3.5 w-3.5" />
+                  )}
+                  {isSpeaking ? "Stop" : "Listen"}
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 

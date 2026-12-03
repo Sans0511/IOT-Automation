@@ -1,4 +1,5 @@
 import type { FarmLayoutData, FarmLayoutDevice } from "@/lib/farm-layout";
+import { fetchWithSessionRetry } from "@/lib/client-session";
 
 export type FarmLayoutPayload = Pick<
   FarmLayoutData,
@@ -37,28 +38,6 @@ type LayoutReloadData = {
   layout?: FarmLayoutData;
   error?: string;
 };
-
-async function fetchWithSessionRetry(
-  url: string,
-  init: RequestInit,
-): Promise<Response> {
-  const response = await fetch(url, { ...init, credentials: "same-origin" });
-
-  if (response.status !== 401) {
-    return response;
-  }
-
-  const refreshResponse = await fetch("/api/auth/refresh", {
-    method: "POST",
-    credentials: "same-origin",
-  });
-
-  if (!refreshResponse.ok) {
-    return response;
-  }
-
-  return fetch(url, { ...init, credentials: "same-origin" });
-}
 
 export function buildLayoutPayload(
   layout: FarmLayoutData,

@@ -203,7 +203,7 @@ The web app needs the publish rule for commands. The external MQTT worker needs 
 
 **Rain:** A `RAIN_DETECTION` device reporting `RAINING` enables animated raindrops over the published layout.
 
-**SSE client:** Reconnects automatically; the browser's `EventSource` handles retries.
+**SSE client:** Uses a bounded reconnect (2s, 4s, 8s, 16s, 30s). After 5 failed attempts it stops and shows **Status offline** with a manual **Retry live status** button.
 
 ---
 
@@ -224,10 +224,40 @@ Each condition carries a stable `code`, severity, English `message`, Tamil `mess
 **Copilot confirmation flow**
 
 1. `prepareDeviceCommand` runs the safety checks and either returns `confirmation_required` with a short-lived token or `blocked` with structured blockers. It never publishes MQTT.
-2. The confirmation card shows the farm, device, requested action, current state, warnings/blockers, and token expiry. Copilot explains every condition in the user's language (English or Tamil).
-3. `confirmAndExecuteDeviceCommand` can only run in a later chat request with the exact `confirmationId`, `deviceId`, and `state`. It re-runs ownership and safety checks, then consumes the token so it cannot be replayed.
+2. The confirmation card shows the farm, device, requested action, current state, warnings/blockers, and token expiry. Copilot explains every condition in clear English.
+3. `confirmAndExecuteDeviceCommand` can only run in a later chat request with the exact `confirmationId`, `deviceId`, and `state`. The confirmation card supplies these automatically when the user clicks **Confirm & Execute**; the user never copies IDs. It re-runs ownership and safety checks, then consumes the token so it cannot be replayed.
 4. Rejections are audited: expired/used/mismatched tokens, user mismatch, same-request execution, device changes, safety blockers, and user cancellation. Cancelling in the UI consumes the token through `POST /api/ai/confirmations/{id}/cancel`.
 5. If Redis is unavailable, preparation fails closed (no token is issued). If live status cannot be read, the command is prepared with a cache-degraded warning and the safety result reports unknown/no live data; audit context records `cacheDegraded`.
+
+**Time zone:** Times are stored in UTC and shown to users in India Standard Time (IST, `Asia/Kolkata`) as `03 Dec 2026, 9:30 AM IST`. The sidebar clock and Copilot replies use the same simple format.
+
+---
+
+## Voice input and output (Farm Copilot)
+
+Farm Copilot can listen to a question and read answers aloud using the browser's native Web Speech APIs. The app does not upload or store audio, and no paid STT/TTS service is required.
+
+**Voice input (mic button)**
+
+- Uses `SpeechRecognition` / `webkitSpeechRecognition`.
+- Uses Indian English (`en-IN`) recognition.
+- Shows a live listening state and interim transcript. Final text is inserted into the composer so it can be edited or sent normally.
+- One recognition session runs at a time. It stops on send, close, or unmount and never auto-retries. Permission, no-speech, missing-microphone, network, and unsupported-browser errors show clear guidance.
+
+**Voice output (Listen button)**
+
+- Uses `window.speechSynthesis` / `SpeechSynthesisUtterance`. Every assistant answer has a **Listen** toggle; starting another answer or closing the panel stops the previous one.
+- Uses the best available English (`en-IN`) voice and falls back to the browser's default voice when a matching voice is missing.
+- Markdown is stripped before speaking, and long answers are split into sentence-sized chunks so mobile TTS does not cut off.
+- Voices load asynchronously on Chrome/Edge through `voiceschanged`; Safari may expose only a subset of installed voices.
+
+**Browser notes**
+
+- Microphone access requires HTTPS in production (localhost is allowed during development).
+- Chrome/Edge on Android and desktop provide the best `en-IN` recognition support. Safari/iOS supports speech recognition, but installed voices and recognition quality vary by device and OS version.
+- The browser may use its own online speech service. The Farm Copilot server never receives audio.
+- If a browser has no speech recognition, the mic still shows a clear unsupported message and the text composer keeps working. If TTS is unavailable, the Listen button is hidden.
+- iOS Safari requires a user tap before speech starts; the Listen button satisfies that requirement. Long answers are chunked for reliability.
 
 ---
 
@@ -464,8 +494,13 @@ mosquitto_pub -h <host> -p 8883 -u <user> -P <pass> -q 1 \
 | `/admin` sends you to `/` | The user's role isn't `ADMIN` |
 | Dashboard says "reconnecting" | Check `/api/realtime/stream`, `REDIS_URL`, and that the MQTT worker is running |
 | Dashboard says "Status offline" | The bounded stream retries were exhausted; use **Retry live status** after checking Redis and the worker |
-| AI chat says the daily limit was reached | Wait for the UTC reset shown in the quota pill, or raise `AI_DAILY_LIMIT` |
+| AI chat says the daily limit was reached | Wait for the reset time shown in the quota pill, or raise `AI_DAILY_LIMIT` |
 | Login or a device command times out | Check the network and retry once; clients never retry in a loop |
+| Mic does nothing or permission is denied | Allow microphone access for the site, use HTTPS, and try Chrome or Edge |
+| Mic says voice input is not supported | Use a browser with `SpeechRecognition`, or type the message; Firefox support varies |
+| No voice when reading aloud | Install an English text-to-speech voice in the OS or browser, then reload the page |
+| Speech stops on mobile | Answers are chunked for reliability; keep the screen awake and tap **Listen** again |
+| Listen button is missing | The browser has no `speechSynthesis` support; text answers still work |
 | SSE stream `401` | Sign in again; secrets must match across web processes |
 | SSE stream `404` | Farm not found, or not yours |
 | Gauge empty | Start the worker and simulator; check topic, sensor ID, and EMQX subscribe ACL |
@@ -488,6 +523,7 @@ The dashboard is designed to stay quiet when nothing is changing:
 - **Explicit request timeouts.** Login and logout use 10-15s limits, manual device commands use 20s, and AI chat waits at most 30s for response headers. A timeout shows a friendly retry message instead of hanging.
 - **AI quota failures are explicit.** Chat streams are never retried automatically. A `429` shows the daily limit and reset time; a degraded Redis quota check fails open and is labelled `Quota check degraded`.
 - **Confirmation safety is preserved.** Tokens stay short-lived and single-use. Countdown timers stop at expiry, cancel consumes the token, and command requests do not retry automatically.
+- **Voice stays in the browser.** Recognition and synthesis use browser APIs only. Audio is never sent to the app server, there are no background recognition restarts, and recognition/speech is cancelled when the panel closes, a new message is sent, or the component unmounts.
 - **Best-effort audit logging.** A failed audit write is logged but is not retried in a loop and never blocks the device command response.
 - **Low serverless overhead.** The web process has no background timers or jobs. Long-lived work (MQTT ingest, history sampling) runs in the external worker; SSE subscribers are closed and Redis subscriptions released on disconnect.
 
