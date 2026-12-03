@@ -12,7 +12,7 @@ import {
   computeReconnectDelay,
   MAX_RECONNECT_ATTEMPTS,
 } from "@/lib/client-request";
-import { fetchWithSessionRetry } from "@/lib/client-session";
+import { fetchWithSessionRetry, refreshSession } from "@/lib/client-session";
 import {
   getToggleDeviceCommand,
   isControllableDeviceType,
@@ -125,6 +125,13 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
       if (attempt >= MAX_RECONNECT_ATTEMPTS) {
         setStatusConnection("offline");
         return;
+      }
+
+      // A stopped stream is often an expired access token. Try one shared
+      // refresh per outage before the first reconnect; the backoff below still
+      // bounds everything if the server is genuinely unreachable.
+      if (attempt === 0) {
+        void refreshSession();
       }
 
       reconnectAttemptRef.current = attempt + 1;

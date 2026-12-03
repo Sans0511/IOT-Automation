@@ -2,11 +2,9 @@
 
 import { ConfirmationCard } from "./ConfirmationCard";
 import { Markdown } from "./Markdown";
+import { ReportDownloadActions } from "./ReportDownloadActions";
 import { SafetyNoticeCard } from "./SafetyNoticeCard";
-import {
-  collectPendingConfirmations,
-  parseSafetyNotice,
-} from "./confirmations";
+import { collectPendingConfirmations, parseSafetyNotice } from "./confirmations";
 import { SparkleIcon, SpeakerIcon, SpeakerMutedIcon } from "./icons";
 import type {
   AssistantMessage,
@@ -36,13 +34,28 @@ function TypingDots() {
 }
 
 function ToolActivityList({ message }: { message: AssistantMessage }) {
-  if (message.tools.length === 0) {
-    return null;
-  }
+  // Keep entries that have outputs (completed tool calls) and distinct toolCallIds.
+  // Deduplicate by toolName+state so that the same logical tool appearing with
+  // the same state is only shown once, but different states show separate badges.
+  // Tools with errorText are always kept (cannot deduplicate).
+  const seenTools = new Set<string>();
+  const uniqueTools = message.tools.filter((tool) => {
+    // Always keep entries with errorText (failed tool calls)
+    if (tool.errorText !== undefined) {
+      return true;
+    }
+    // For other entries, deduplicate by toolName+state
+    const key = `${tool.toolName}:${tool.state}`;
+    if (seenTools.has(key)) {
+      return false;
+    }
+    seenTools.add(key);
+    return true;
+  });
 
   return (
     <div className="flex flex-wrap gap-1.5">
-      {message.tools.map((tool) => {
+      {uniqueTools.map((tool) => {
         const failed = tool.state === "output-error" || tool.state === "output-denied";
         const running = isToolRunning(tool.state);
 
@@ -166,6 +179,8 @@ export function MessageBubble({
         ) : null}
 
         <ToolActivityList message={message} />
+
+        <ReportDownloadActions message={message} />
 
         {safetyNotices.map((notice) => (
           <SafetyNoticeCard key={notice.toolCallId} notice={notice} />

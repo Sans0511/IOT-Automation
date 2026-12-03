@@ -3,6 +3,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
+import {
+  describeAdminFailure,
+  describeNetworkFailure,
+} from "@/lib/client-errors";
+import { fetchWithSessionRetry } from "@/lib/client-session";
 import { formatIndiaDate } from "@/lib/datetime";
 
 export interface AdminFarmRow {
@@ -66,24 +71,32 @@ export function AdminFarmsManager({
       const endpoint = editingId
         ? `/api/admin/farms/${editingId}`
         : "/api/admin/farms";
-      const response = await fetch(endpoint, {
-        method: editingId ? "PATCH" : "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify({ name, location, ownerId }),
-      });
-      const data = (await response.json()) as { error?: string };
+      const response = await fetchWithSessionRetry(
+        endpoint,
+        {
+          method: editingId ? "PATCH" : "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ name, location, ownerId }),
+        },
+        15_000,
+      );
+      const data = (await response.json().catch(() => null)) as {
+        error?: string;
+      } | null;
 
       if (!response.ok) {
-        setError(data.error ?? "Unable to save farm");
+        const info = describeAdminFailure(response.status, data?.error ?? null);
+        setError(`${info.message} ${info.hint}`);
         return;
       }
 
       setSuccess(editingId ? "Farm updated successfully." : "Farm created successfully.");
       resetForm();
       router.refresh();
-    } catch {
-      setError("Network error while saving farm");
+    } catch (caught) {
+      const info = describeNetworkFailure(caught);
+      setError(`${info.message} ${info.hint}`);
     } finally {
       setBusy(false);
     }
@@ -100,14 +113,21 @@ export function AdminFarmsManager({
     setBusy(true);
 
     try {
-      const response = await fetch(`/api/admin/farms/${farm.id}`, {
-        method: "DELETE",
-        credentials: "same-origin",
-      });
-      const data = (await response.json()) as { error?: string };
+      const response = await fetchWithSessionRetry(
+        `/api/admin/farms/${farm.id}`,
+        {
+          method: "DELETE",
+          credentials: "same-origin",
+        },
+        15_000,
+      );
+      const data = (await response.json().catch(() => null)) as {
+        error?: string;
+      } | null;
 
       if (!response.ok) {
-        setError(data.error ?? "Unable to delete farm");
+        const info = describeAdminFailure(response.status, data?.error ?? null);
+        setError(`${info.message} ${info.hint}`);
         return;
       }
 
@@ -116,8 +136,9 @@ export function AdminFarmsManager({
         resetForm();
       }
       router.refresh();
-    } catch {
-      setError("Network error while deleting farm");
+    } catch (caught) {
+      const info = describeNetworkFailure(caught);
+      setError(`${info.message} ${info.hint}`);
     } finally {
       setBusy(false);
     }

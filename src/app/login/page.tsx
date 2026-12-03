@@ -1,12 +1,13 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
   describeLoginFailure,
   describeNetworkFailure,
 } from "@/lib/client-errors";
 import { fetchWithTimeout } from "@/lib/client-request";
+import { restoreSessionOnce } from "@/lib/client-session";
 
 type LoginResponse = {
   user: {
@@ -28,11 +29,43 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRestoringSession, setIsRestoringSession] = useState(false);
+
+  // The access token expires after 15 minutes. When a navigation lands on
+  // /login because of that (the server cannot refresh on its own), restore the
+  // 7-day refresh session once instead of asking the user to sign in again.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+
+    if (params.get("loggedOut") === "1") {
+      return;
+    }
+
+    let active = true;
+    setIsRestoringSession(true);
+
+    void restoreSessionOnce().then((restored) => {
+      if (!active) {
+        return;
+      }
+
+      if (restored) {
+        router.replace("/");
+        return;
+      }
+
+      setIsRestoringSession(false);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [router]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (isSubmitting) {
+    if (isSubmitting || isRestoringSession) {
       return;
     }
 
@@ -166,6 +199,15 @@ export default function LoginPage() {
             </p>
 
             <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+              {isRestoringSession ? (
+                <p
+                  role="status"
+                  className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200"
+                >
+                  Checking your session…
+                </p>
+              ) : null}
+
               {error && (
                 <div
                   role="alert"
@@ -206,7 +248,7 @@ export default function LoginPage() {
                     type="email"
                     autoComplete="email"
                     required
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || isRestoringSession}
                     value={email}
                     onChange={(event) => setEmail(event.target.value)}
                     placeholder="operator@farm.io"
@@ -247,7 +289,7 @@ export default function LoginPage() {
                     type={showPassword ? "text" : "password"}
                     autoComplete="current-password"
                     required
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || isRestoringSession}
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     placeholder="••••••••"
@@ -256,7 +298,7 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={() => setShowPassword((visible) => !visible)}
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || isRestoringSession}
                     aria-label={showPassword ? "Hide password" : "Show password"}
                     className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 transition hover:text-slate-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:text-slate-200"
                   >
@@ -298,7 +340,7 @@ export default function LoginPage() {
 
               <button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isSubmitting || isRestoringSession}
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-4 focus:ring-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {isSubmitting && (
@@ -322,7 +364,11 @@ export default function LoginPage() {
                     />
                   </svg>
                 )}
-                {isSubmitting ? "Signing in..." : "Sign in"}
+                {isSubmitting
+                  ? "Signing in..."
+                  : isRestoringSession
+                    ? "Restoring session..."
+                    : "Sign in"}
               </button>
             </form>
 

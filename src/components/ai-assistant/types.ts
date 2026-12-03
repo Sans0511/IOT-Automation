@@ -113,6 +113,28 @@ export interface AssistantFormatOption {
   description: string;
 }
 
+export interface AssistantFormatOption {
+  value: AssistantFormat;
+  label: string;
+  description: string;
+}
+
+export type FarmReportExportFormat = "excel" | "pdf";
+
+export interface FarmReportDownloadOutput {
+  format?: FarmReportExportFormat;
+  downloadUrl?: string;
+  filename?: string;
+  error?: string;
+  filters?: {
+    farmId: string;
+    deviceId: string | null;
+    from: string | null;
+    to: string | null;
+    include?: "telemetry" | "all";
+  };
+}
+
 export const ASSISTANT_FORMAT_OPTIONS: readonly AssistantFormatOption[] = [
   { value: "text", label: "Text", description: "Conversational answer" },
   { value: "list", label: "List", description: "Bulleted findings" },

@@ -1,6 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import {
+  describeAdminFailure,
+  describeNetworkFailure,
+} from "@/lib/client-errors";
+import {
+  computeReconnectDelay,
+  MAX_RECONNECT_ATTEMPTS,
+} from "@/lib/client-request";
+import { fetchWithSessionRetry } from "@/lib/client-session";
 import { formatIndiaTime } from "@/lib/datetime";
 import {
   parseDeviceMessageEnvelope,
@@ -32,65 +41,122 @@ export function TelemetryMonitor() {
   const [connectionState, setConnectionState] =
     useState<ConnectionState>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [isLoadingFarms, setIsLoadingFarms] = useState(true);
+  const [isLoadingDevices, setIsLoadingDevices] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
+    let active = true;
+
     const loadFarms = async () => {
+      setIsLoadingFarms(true);
+
       try {
-        const response = await fetch("/api/farms", { credentials: "same-origin" });
+        const response = await fetchWithSessionRetry(
+          "/api/farms",
+          { credentials: "same-origin" },
+          10_000,
+        );
         const data = (await response.json()) as {
           farms?: FarmOption[];
           error?: string;
         };
 
-        if (!response.ok) {
-          setError(data.error ?? "Unable to load farms");
+        if (!active) {
           return;
         }
 
+        if (!response.ok) {
+          const info = describeAdminFailure(response.status, data.error ?? null);
+          setError(`${info.message} ${info.hint}`);
+          return;
+        }
+
+        setError(null);
         const loadedFarms = data.farms ?? [];
         setFarms(loadedFarms);
-        setFarmId(loadedFarms[0]?.id ?? "");
-      } catch {
-        setError("Network error while loading farms");
+        setFarmId((current) =>
+          loadedFarms.some((farm) => farm.id === current)
+            ? current
+            : (loadedFarms[0]?.id ?? ""),
+        );
+      } catch (caught) {
+        if (active) {
+          const info = describeNetworkFailure(caught);
+          setError(`${info.message} ${info.hint}`);
+        }
+      } finally {
+        if (active) {
+          setIsLoadingFarms(false);
+        }
       }
     };
 
     void loadFarms();
-  }, []);
+
+    return () => {
+      active = false;
+    };
+  }, [retryKey]);
 
   useEffect(() => {
     if (!farmId) {
+      setDevices([]);
+      setDeviceId("");
+      setConnectionState("idle");
       return;
     }
 
+    let active = true;
+
     const loadDevices = async () => {
+      setIsLoadingDevices(true);
+
       try {
-        const response = await fetch(
+        const response = await fetchWithSessionRetry(
           `/api/devices?farmId=${encodeURIComponent(farmId)}`,
           { credentials: "same-origin" },
+          10_000,
         );
         const data = (await response.json()) as {
           devices?: DeviceOption[];
           error?: string;
         };
 
-        if (!response.ok) {
-          setError(data.error ?? "Unable to load devices");
+        if (!active) {
           return;
         }
 
+        if (!response.ok) {
+          const info = describeAdminFailure(response.status, data.error ?? null);
+          setError(`${info.message} ${info.hint}`);
+          return;
+        }
+
+        setError(null);
         const loadedDevices = data.devices ?? [];
         setDevices(loadedDevices);
         setEvents([]);
         setDeviceId(loadedDevices[0]?.id ?? "");
         setConnectionState(loadedDevices.length > 0 ? "connecting" : "idle");
-      } catch {
-        setError("Network error while loading devices");
+      } catch (caught) {
+        if (active) {
+          const info = describeNetworkFailure(caught);
+          setError(`${info.message} ${info.hint}`);
+        }
+      } finally {
+        if (active) {
+          setIsLoadingDevices(false);
+        }
       }
     };
 
     void loadDevices();
-  }, [farmId]);
+
+    return () => {
+      active = false;
+    };
+  }, [farmId, retryKey]);
 
   useEffect(() => {
     if (!farmId || !deviceId) {
@@ -98,80 +164,117 @@ export function TelemetryMonitor() {
     }
 
     let disposed = false;
-    const configuredUrl = process.env.NEXT_PUBLIC_WS_URL;
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const baseUrl = (configuredUrl ?? `${protocol}//${window.location.hostname}:3001`)
-      .trim()
-      .replace(/\/$/, "");
-    const socket = new WebSocket(
-      `${baseUrl}/ws?farmId=${encodeURIComponent(farmId)}&deviceId=${encodeURIComponent(deviceId)}`,
-    );
+    let socket: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
 
-    socket.onopen = () => {
-      if (!disposed) {
-        setError(null);
-        setConnectionState("connecting");
-      }
-    };
-
-    socket.onerror = () => {
-      if (!disposed) {
-        setConnectionState("reconnecting");
-        setError("WebSocket unavailable. Start npm run ws:server.");
-      }
-    };
-
-    socket.onclose = () => {
-      if (!disposed) {
-        setConnectionState("reconnecting");
-      }
-    };
-
-    socket.onmessage = (event) => {
+    const connect = () => {
       if (disposed) {
         return;
       }
 
-      try {
-        const frame: unknown = JSON.parse(event.data as string);
+      const configuredUrl = process.env.NEXT_PUBLIC_WS_URL;
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const baseUrl = (
+        configuredUrl ?? `${protocol}//${window.location.hostname}:3001`
+      )
+        .trim()
+        .replace(/\/$/, "");
 
-        if (typeof frame !== "object" || frame === null) {
-          return;
-        }
+      setConnectionState(attempt === 0 ? "connecting" : "reconnecting");
+      socket = new WebSocket(
+        `${baseUrl}/ws?farmId=${encodeURIComponent(farmId)}&deviceId=${encodeURIComponent(deviceId)}`,
+      );
 
-        const candidate = frame as { type?: unknown; data?: unknown };
-
-        if (candidate.type === "ready") {
+      socket.onopen = () => {
+        if (!disposed) {
           setError(null);
-          setConnectionState("connected");
+        }
+      };
+
+      socket.onerror = () => {
+        if (!disposed) {
+          setConnectionState("reconnecting");
+        }
+      };
+
+      socket.onclose = () => {
+        if (disposed) {
           return;
         }
 
-        if (
-          candidate.type !== "telemetry" ||
-          typeof candidate.data !== "object" ||
-          candidate.data === null
-        ) {
+        setConnectionState("reconnecting");
+
+        if (attempt >= MAX_RECONNECT_ATTEMPTS) {
+          const info = describeNetworkFailure();
+          setError(
+            `Live telemetry is offline. ${info.message} ${info.hint}`,
+          );
           return;
         }
 
-        const envelope = parseDeviceMessageEnvelope(
-          JSON.stringify(candidate.data),
-        );
+        const delay = computeReconnectDelay(attempt);
+        attempt += 1;
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          connect();
+        }, delay);
+      };
 
-        if (envelope) {
-          setEvents((current) => [envelope, ...current].slice(0, 20));
+      socket.onmessage = (event) => {
+        if (disposed) {
+          return;
         }
-      } catch {
-        return;
-      }
+
+        try {
+          const frame: unknown = JSON.parse(event.data as string);
+
+          if (typeof frame !== "object" || frame === null) {
+            return;
+          }
+
+          const candidate = frame as { type?: unknown; data?: unknown };
+
+          if (candidate.type === "ready") {
+            attempt = 0;
+            setError(null);
+            setConnectionState("connected");
+            return;
+          }
+
+          if (
+            candidate.type !== "telemetry" ||
+            typeof candidate.data !== "object" ||
+            candidate.data === null
+          ) {
+            return;
+          }
+
+          const envelope = parseDeviceMessageEnvelope(
+            JSON.stringify(candidate.data),
+          );
+
+          if (envelope) {
+            setEvents((current) => [envelope, ...current].slice(0, 20));
+          }
+        } catch {
+          return;
+        }
+      };
     };
+
+    connect();
 
     return () => {
       disposed = true;
-      socket.close();
+
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+      }
+
+      socket?.close();
     };
-  }, [farmId, deviceId]);
+  }, [farmId, deviceId, retryKey]);
 
   function handleFarmChange(nextFarmId: string) {
     setFarmId(nextFarmId);
@@ -222,9 +325,12 @@ export function TelemetryMonitor() {
           <select
             value={farmId}
             onChange={(event) => handleFarmChange(event.target.value)}
-            className={`${FIELD_CLASS} mt-2`}
+            disabled={isLoadingFarms || farms.length === 0}
+            className={`${FIELD_CLASS} mt-2 disabled:cursor-not-allowed disabled:opacity-60`}
           >
-            <option value="">Select a farm</option>
+            <option value="">
+              {isLoadingFarms ? "Loading farms…" : "Select a farm"}
+            </option>
             {farms.map((farm) => (
               <option key={farm.id} value={farm.id}>
                 {farm.name}
@@ -238,10 +344,12 @@ export function TelemetryMonitor() {
           <select
             value={deviceId}
             onChange={(event) => handleDeviceChange(event.target.value)}
-            className={`${FIELD_CLASS} mt-2`}
-            disabled={!deviceId}
+            className={`${FIELD_CLASS} mt-2 disabled:cursor-not-allowed disabled:opacity-60`}
+            disabled={isLoadingDevices || devices.length === 0}
           >
-            <option value="">Select a device</option>
+            <option value="">
+              {isLoadingDevices ? "Loading devices…" : "Select a device"}
+            </option>
             {devices.map((device) => (
               <option key={device.id} value={device.id}>
                 {device.name} ({device.type})
@@ -254,9 +362,16 @@ export function TelemetryMonitor() {
       {error && (
         <div
           role="alert"
-          className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+          className="mt-4 flex flex-wrap items-start justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
         >
-          {error}
+          <span className="min-w-0 flex-1">{error}</span>
+          <button
+            type="button"
+            onClick={() => setRetryKey((value) => value + 1)}
+            className="shrink-0 rounded-md border border-red-300 bg-white px-2.5 py-1 text-xs font-semibold text-red-700 transition hover:bg-red-100 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200 dark:hover:bg-red-900/60"
+          >
+            Retry
+          </button>
         </div>
       )}
 

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fetchWithSessionRetry } from "./client-session";
+import { fetchWithSessionRetry, restoreSessionOnce } from "./client-session";
 
 type FetchLike = (
   input: RequestInfo | URL,
@@ -126,5 +126,29 @@ test("concurrent 401s share a single refresh request", async () => {
   );
 
   assert.equal(mainCalls, 4);
+  assert.equal(refreshCalls, 1);
+});
+
+test("restoreSessionOnce attempts one silent refresh per page load", async () => {
+  let refreshCalls = 0;
+
+  await withFetch(
+    async (input) => {
+      if (String(input) === "/api/auth/refresh") {
+        refreshCalls += 1;
+        return new Response(null, { status: 200 });
+      }
+
+      return new Response(null, { status: 404 });
+    },
+    async () => {
+      const first = await restoreSessionOnce();
+      const second = await restoreSessionOnce();
+
+      assert.equal(first, true);
+      assert.equal(second, false);
+    },
+  );
+
   assert.equal(refreshCalls, 1);
 });

@@ -4,6 +4,7 @@ import type { AuthenticatedUser } from "@/lib/api-auth";
 import { createDeviceControlTools } from "./device-control";
 import { getHistoricalSummary } from "./history";
 import {
+  findAccessibleDevices,
   getDevicesOverview,
   getLatestTelemetry,
   getRecentAlerts,
@@ -22,6 +23,93 @@ const farmIdSchema = objectIdSchema
 const deviceIdSchema = objectIdSchema
   .optional()
   .describe("Optional device id to narrow the query to a single device.");
+
+const farmReportExportSchema = z.object({
+  farmId: farmIdSchema,
+  deviceId: deviceIdSchema,
+  from: z.string().optional(),
+  to: z.string().optional(),
+  include: z
+    .enum(["telemetry", "all"])
+    .optional()
+    .describe(
+      "Report scope: 'telemetry' (default) exports only telemetry records; 'all' includes ON/OFF events and audit logs.",
+    ),
+});
+
+type FarmReportExportFormat = "excel" | "pdf";
+
+const FARM_REPORT_EXPORT_LABELS: Record<FarmReportExportFormat, string> = {
+  excel: "Excel",
+  pdf: "PDF",
+};
+
+async function buildFarmReportExport(
+  user: AuthenticatedUser,
+  input: z.infer<typeof farmReportExportSchema>,
+  format: FarmReportExportFormat,
+) {
+  const { farmId, deviceId, from, to, include } = input;
+  let resolvedFarmId = farmId;
+  if (!resolvedFarmId) {
+    const devices = await findAccessibleDevices(user, {});
+    resolvedFarmId = devices[0]?.farmId;
+  }
+
+  const reportInclude = include === "all" ? "all" : "telemetry";
+  const filters = {
+    farmId: resolvedFarmId ?? "",
+    deviceId: deviceId ?? null,
+    from: from ?? null,
+    to: to ?? null,
+    include: reportInclude,
+  };
+
+  if (!resolvedFarmId) {
+    return {
+      error: "No accessible farm found for report export.",
+      downloadUrl: "",
+      filename: "",
+      format,
+      filters,
+    };
+  }
+
+  const params = new URLSearchParams();
+  params.set("format", format);
+  params.set("farmId", resolvedFarmId);
+  params.set("include", reportInclude);
+  if (deviceId) params.set("deviceId", deviceId);
+  if (from) params.set("from", from);
+  if (to) params.set("to", to);
+
+  const now = new Date();
+  const stamp = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, "0"),
+    String(now.getDate()).padStart(2, "0"),
+    String(now.getHours()).padStart(2, "0"),
+    String(now.getMinutes()).padStart(2, "0"),
+  ].join("-");
+
+  return {
+    downloadUrl: `/api/reports/farm?${params.toString()}`,
+    filename: `farm-report-${stamp}.${format === "excel" ? "xlsx" : "pdf"}`,
+    format,
+    filters,
+  };
+}
+
+function createFarmReportExportTool(
+  user: AuthenticatedUser,
+  format: FarmReportExportFormat,
+) {
+  return tool({
+    description: `Generate a downloadable ${FARM_REPORT_EXPORT_LABELS[format]} farm report. By default exports telemetry records only; pass include='all' to also include ON/OFF events and audit logs. Provide farmId when known; if omitted, the first accessible farm is used.`,
+    inputSchema: farmReportExportSchema,
+    execute: async (input) => buildFarmReportExport(user, input, format),
+  });
+}
 
 /** Read-only tools are created per request so they inherit the caller's scope. */
 export function createIoTReadTools(user: AuthenticatedUser) {
@@ -106,6 +194,10 @@ export function createIoTReadTools(user: AuthenticatedUser) {
       execute: async ({ farmId, moistureThreshold }) =>
         getRecentAlerts(user, { farmId, moistureThreshold }),
     }),
+
+    exportFarmReportExcel: createFarmReportExportTool(user, "excel"),
+
+    exportFarmReportPdf: createFarmReportExportTool(user, "pdf"),
   };
 }
 

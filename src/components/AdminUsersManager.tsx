@@ -2,6 +2,11 @@
 
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
+import {
+  describeAdminFailure,
+  describeNetworkFailure,
+} from "@/lib/client-errors";
+import { fetchWithSessionRetry } from "@/lib/client-session";
 import { formatIndiaDate } from "@/lib/datetime";
 
 type UserRole = "ADMIN" | "USER";
@@ -99,24 +104,32 @@ export function AdminUsersManager({
       const payload = editingId
         ? { name, email, role }
         : { name, email, password, role };
-      const response = await fetch(endpoint, {
-        method: editingId ? "PATCH" : "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify(payload),
-      });
-      const data = (await response.json()) as { error?: string };
+      const response = await fetchWithSessionRetry(
+        endpoint,
+        {
+          method: editingId ? "PATCH" : "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify(payload),
+        },
+        15_000,
+      );
+      const data = (await response.json().catch(() => null)) as {
+        error?: string;
+      } | null;
 
       if (!response.ok) {
-        setError(data.error ?? "Unable to save user");
+        const info = describeAdminFailure(response.status, data?.error ?? null);
+        setError(`${info.message} ${info.hint}`);
         return;
       }
 
       setSuccess(editingId ? "User updated successfully." : "User created successfully.");
       resetForm();
       router.refresh();
-    } catch {
-      setError("Network error while saving user");
+    } catch (caught) {
+      const info = describeNetworkFailure(caught);
+      setError(`${info.message} ${info.hint}`);
     } finally {
       setBusy(false);
     }
@@ -133,14 +146,21 @@ export function AdminUsersManager({
     setBusy(true);
 
     try {
-      const response = await fetch(`/api/admin/users/${user.id}`, {
-        method: "DELETE",
-        credentials: "same-origin",
-      });
-      const data = (await response.json()) as { error?: string };
+      const response = await fetchWithSessionRetry(
+        `/api/admin/users/${user.id}`,
+        {
+          method: "DELETE",
+          credentials: "same-origin",
+        },
+        15_000,
+      );
+      const data = (await response.json().catch(() => null)) as {
+        error?: string;
+      } | null;
 
       if (!response.ok) {
-        setError(data.error ?? "Unable to delete user");
+        const info = describeAdminFailure(response.status, data?.error ?? null);
+        setError(`${info.message} ${info.hint}`);
         return;
       }
 
@@ -149,8 +169,9 @@ export function AdminUsersManager({
         resetForm();
       }
       router.refresh();
-    } catch {
-      setError("Network error while deleting user");
+    } catch (caught) {
+      const info = describeNetworkFailure(caught);
+      setError(`${info.message} ${info.hint}`);
     } finally {
       setBusy(false);
     }

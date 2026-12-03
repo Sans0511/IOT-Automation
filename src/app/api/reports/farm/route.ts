@@ -20,11 +20,21 @@ export async function GET(request: NextRequest) {
   }
 
   const { searchParams } = request.nextUrl;
-  const farmId = searchParams.get("farmId");
+  let farmId = searchParams.get("farmId");
   const deviceId = searchParams.get("deviceId");
   const from = searchParams.get("from");
   const to = searchParams.get("to");
   const format = searchParams.get("format") ?? "json";
+  const include = searchParams.get("include") === "all" ? "all" : "telemetry";
+
+  if (!farmId || !isObjectId(farmId)) {
+    const fallback = await prisma.farm.findFirst({
+      where: user.role === "ADMIN" ? {} : { ownerId: user.id },
+      select: { id: true },
+      orderBy: { createdAt: "asc" },
+    });
+    farmId = fallback?.id ?? null;
+  }
 
   if (!farmId || !isObjectId(farmId)) {
     return badRequestResponse("A valid farmId query parameter is required");
@@ -49,6 +59,7 @@ export async function GET(request: NextRequest) {
       deviceId,
       from,
       to,
+      include,
     });
 
     if (!reportData) {

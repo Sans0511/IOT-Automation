@@ -1,5 +1,7 @@
 import { prisma } from "./prisma";
 
+export type FarmReportInclude = "telemetry" | "all";
+
 export interface FarmReportOptions {
   farmId: string;
   deviceId?: string | null;
@@ -7,6 +9,7 @@ export interface FarmReportOptions {
   to?: string | null;
   maxTelemetryRows?: number;
   maxLogsRows?: number;
+  include?: FarmReportInclude | null;
 }
 
 export interface FarmReportEvent {
@@ -48,6 +51,7 @@ export interface FarmReportData {
     deviceName: string | null;
     from: string;
     to: string;
+    include: FarmReportInclude;
   };
   summary: {
     totalRecords: number;
@@ -114,6 +118,8 @@ export async function generateFarmReportData(options: FarmReportOptions): Promis
   const { farmId, deviceId } = options;
   if (!farmId) return null;
 
+  const include: FarmReportInclude = options.include === "all" ? "all" : "telemetry";
+
   const farm = await prisma.farm.findUnique({
     where: { id: farmId },
     select: { id: true, name: true },
@@ -136,80 +142,73 @@ export async function generateFarmReportData(options: FarmReportOptions): Promis
   const maxTelemetryRows = options.maxTelemetryRows ?? DEFAULT_MAX_ROWS;
   const maxLogsRows = options.maxLogsRows ?? DEFAULT_MAX_ROWS;
 
-  // 1. Fetch status records for ON/OFF events
-  const statusRecords = await prisma.deviceStatusRecord.findMany({
-    where: {
-      farmId,
-      ...(selectedDeviceId ? { deviceId: selectedDeviceId } : { deviceId: { in: targetDeviceIds } }),
-      receivedAt: {
-        gte: from,
-        lte: to,
-      },
-    },
-    orderBy: { receivedAt: "desc" },
-    take: maxLogsRows,
-  });
-
   let onCount = 0;
   let offCount = 0;
-  const onOffEvents: FarmReportEvent[] = [];
+  let onOffEvents: FarmReportEvent[] = [];
+  let logs: FarmReportLogItem[] = [];
+  let auditCount = 0;
+  let statusCount = 0;
 
-  for (const record of statusRecords) {
-    const dev = deviceMap.get(record.deviceId);
-    const state = extractState(record.payload);
-    if (state === "ON") onCount++;
-    if (state === "OFF") offCount++;
+  if (include === "all") {
+    const statusRecords = await prisma.deviceStatusRecord.findMany({
+      where: {
+        farmId,
+        ...(selectedDeviceId ? { deviceId: selectedDeviceId } : { deviceId: { in: targetDeviceIds } }),
+        receivedAt: { gte: from, lte: to },
+      },
+      orderBy: { receivedAt: "desc" },
+      take: maxLogsRows,
+    });
+    statusCount = statusRecords.length;
 
-    onOffEvents.push({
-      timestamp: record.receivedAt.toISOString(),
-      deviceId: record.deviceId,
-      deviceName: dev?.name ?? "Unknown Device",
-      deviceType: dev?.type ?? "UNKNOWN",
-      state,
-      source: "DEVICE_STATUS",
-      summary: `Device reported state: ${state}`,
+    for (const record of statusRecords) {
+      const dev = deviceMap.get(record.deviceId);
+      const state = extractState(record.payload);
+      if (state === "ON") onCount++;
+      if (state === "OFF") offCount++;
+      onOffEvents.push({
+        timestamp: record.receivedAt.toISOString(),
+        deviceId: record.deviceId,
+        deviceName: dev?.name ?? "Unknown Device",
+        deviceType: dev?.type ?? "UNKNOWN",
+        state,
+        source: "DEVICE_STATUS",
+        summary: `Device reported state: ${state}`,
+      });
+    }
+
+    const auditLogs = await prisma.auditLog.findMany({
+      where: {
+        farmId,
+        ...(selectedDeviceId ? { deviceId: selectedDeviceId } : {}),
+        createdAt: { gte: from, lte: to },
+      },
+      orderBy: { createdAt: "desc" },
+      take: maxLogsRows,
+    });
+    auditCount = auditLogs.length;
+    logs = auditLogs.map((log) => {
+      const dev = log.deviceId ? deviceMap.get(log.deviceId) : null;
+      return {
+        timestamp: log.createdAt.toISOString(),
+        source: log.source,
+        action: log.action,
+        toolName: log.toolName,
+        deviceId: log.deviceId,
+        deviceName: dev?.name ?? null,
+        outcome: log.outcome,
+        summary: log.summary,
+        errorCode: log.errorCode,
+        durationMs: log.durationMs,
+      };
     });
   }
 
-  // 2. Fetch audit logs (commands and actions)
-  const auditLogs = await prisma.auditLog.findMany({
-    where: {
-      farmId,
-      ...(selectedDeviceId ? { deviceId: selectedDeviceId } : {}),
-      createdAt: {
-        gte: from,
-        lte: to,
-      },
-    },
-    orderBy: { createdAt: "desc" },
-    take: maxLogsRows,
-  });
-
-  const logs: FarmReportLogItem[] = auditLogs.map((log) => {
-    const dev = log.deviceId ? deviceMap.get(log.deviceId) : null;
-    return {
-      timestamp: log.createdAt.toISOString(),
-      source: log.source,
-      action: log.action,
-      toolName: log.toolName,
-      deviceId: log.deviceId,
-      deviceName: dev?.name ?? null,
-      outcome: log.outcome,
-      summary: log.summary,
-      errorCode: log.errorCode,
-      durationMs: log.durationMs,
-    };
-  });
-
-  // 3. Fetch telemetry records
   const telemetryRecords = await prisma.telemetryRecord.findMany({
     where: {
       farmId,
       ...(selectedDeviceId ? { deviceId: selectedDeviceId } : { deviceId: { in: targetDeviceIds } }),
-      receivedAt: {
-        gte: from,
-        lte: to,
-      },
+      receivedAt: { gte: from, lte: to },
     },
     orderBy: { receivedAt: "desc" },
     take: maxTelemetryRows,
@@ -234,13 +233,14 @@ export async function generateFarmReportData(options: FarmReportOptions): Promis
       deviceName: selectedDevice?.name ?? null,
       from: from.toISOString(),
       to: to.toISOString(),
+      include,
     },
     summary: {
-      totalRecords: statusRecords.length + auditLogs.length + telemetryRecords.length,
+      totalRecords: statusCount + auditCount + telemetryRecords.length,
       onCount,
       offCount,
       telemetryCount: telemetryRecords.length,
-      auditCount: auditLogs.length,
+      auditCount,
       deviceCount: targetDeviceIds.length,
     },
     onOffEvents,

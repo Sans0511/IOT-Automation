@@ -66,7 +66,7 @@ export function describeAssistantFailure(
       message: "Daily AI request limit reached.",
       hint: formattedReset
         ? `Your quota resets at ${formattedReset}.`
-        : "Try again after the daily reset (UTC midnight).",
+        : "Try again after the daily reset.",
       retryable: false,
     };
   }
@@ -78,6 +78,14 @@ export function describeAssistantFailure(
         serverMessage ??
         "Add AI_API_KEY to the server environment and restart the app.",
       retryable: false,
+    };
+  }
+
+  if (status === 502 || status === 504) {
+    return {
+      message: "The AI assistant is temporarily unavailable.",
+      hint: `The server is not ready right now. ${RETRY_HINT_TA}`,
+      retryable: true,
     };
   }
 
@@ -142,12 +150,14 @@ export function describeDeviceCommandFailure(
   if (status === 429) {
     return {
       message: "Too many commands were sent.",
-      hint: `Wait a moment before trying again. / ${RETRY_HINT_TA}`,
+      hint: serverMessage
+        ? `${serverMessage} / ${RETRY_HINT_TA}`
+        : `Wait a moment before trying again. / ${RETRY_HINT_TA}`,
       retryable: true,
     };
   }
 
-  if (status === 503) {
+  if (status === 502 || status === 503 || status === 504) {
     return {
       message: "Device control is temporarily unavailable.",
       hint: `MQTT or the status cache may be degraded. Try again shortly. / ${RETRY_HINT_TA}`,
@@ -199,9 +209,89 @@ export function describeLoginFailure(
     };
   }
 
+  if (status === 502 || status === 503 || status === 504) {
+    return {
+      message: "Sign-in is temporarily unavailable.",
+      hint: `The server is not ready right now. / ${RETRY_HINT_TA}`,
+      retryable: true,
+    };
+  }
+
   return {
     message: "Unable to sign in right now.",
     hint: `Try again shortly. / ${RETRY_HINT_TA}`,
+    retryable: true,
+  };
+}
+
+/**
+ * Maps an admin CRUD failure (farms, users, layouts) to friendly copy.
+ * Admin actions are user-initiated, so nothing retries automatically.
+ */
+export function describeAdminFailure(
+  status: number,
+  serverMessage: string | null,
+): ClientErrorNotice {
+  if (status === 401) {
+    return {
+      message: "Your session expired.",
+      hint: "Sign in again to continue. / மீண்டும் உள்நுழையவும்.",
+      retryable: false,
+    };
+  }
+
+  if (status === 403) {
+    return {
+      message: "You do not have permission to do that.",
+      hint:
+        "Ask an administrator for access. / இந்தச் செயலுக்கு அனுமதி இல்லை.",
+      retryable: false,
+    };
+  }
+
+  if (status === 404) {
+    return {
+      message: "That record could not be found.",
+      hint: "Refresh the page and try again.",
+      retryable: true,
+    };
+  }
+
+  if (status === 409) {
+    return {
+      message: "That change conflicts with existing data.",
+      hint: serverMessage ?? "Refresh the page and try again.",
+      retryable: true,
+    };
+  }
+
+  if (status === 429) {
+    return {
+      message: "Too many requests.",
+      hint: `Wait a moment before trying again. / ${RETRY_HINT_TA}`,
+      retryable: true,
+    };
+  }
+
+  if (status === 502 || status === 503 || status === 504) {
+    return {
+      message: "The server is temporarily unavailable.",
+      hint: `Your changes were not saved. Try again shortly. / ${RETRY_HINT_TA}`,
+      retryable: true,
+    };
+  }
+
+  if (status >= 500) {
+    return {
+      message: "The server could not save that change.",
+      hint: `Try again shortly. / ${RETRY_HINT_TA}`,
+      retryable: true,
+    };
+  }
+
+  return {
+    message: "The request could not be completed.",
+    hint: serverMessage ?? "Check the form and try again.",
     retryable: true,
   };
 }

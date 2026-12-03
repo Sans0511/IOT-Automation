@@ -20,8 +20,12 @@ import {
   unauthorizedResponse,
 } from "@/lib/api-helpers";
 import { persistDeviceStatusHistory } from "@/lib/device-history";
+import {
+  consumeDeviceCommandQuota,
+  deviceCommandQuotaHeaders,
+} from "@/lib/device-command-rate-limit";
 import { COMMAND_STATUS_FRESH_MS, millisecondsToSeconds } from "@/lib/freshness";
-import { logWarn } from "@/lib/logger";
+import { logError, logWarn } from "@/lib/logger";
 import { sendDeviceCommand } from "@/lib/mqttClient";
 import { prisma } from "@/lib/prisma";
 import { cacheDeviceStatus, publishDeviceStatus } from "@/lib/redis";
@@ -43,6 +47,25 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
   if (!isObjectId(id)) {
     return badRequestResponse("Invalid device id");
+  }
+
+  const quota = await consumeDeviceCommandQuota(user.id);
+  const quotaHeaders = deviceCommandQuotaHeaders(quota);
+
+  if (!quota.allowed) {
+    return NextResponse.json(
+      {
+        error: `Too many device commands. Try again in ${quota.retryAfterSeconds} seconds.`,
+        code: "RATE_LIMITED",
+      },
+      {
+        status: 429,
+        headers: {
+          ...quotaHeaders,
+          "Retry-After": String(quota.retryAfterSeconds),
+        },
+      },
+    );
   }
 
   const body = await readJsonBody(request);
@@ -197,7 +220,19 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         durationMs: Date.now() - startedAt,
       });
 
-      return serverErrorResponse("Send device command", error);
+      logError("device_command_mqtt_unavailable", {
+        deviceId: device.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+
+      return NextResponse.json(
+        {
+          error:
+            "MQTT is not available right now. The command was not sent; try again shortly.",
+          code: "MQTT_UNAVAILABLE",
+        },
+        { status: 503, headers: quotaHeaders },
+      );
     }
 
     const isValve = device.type === "SOLENOID_VALVE" || device.type === "VALVE";
@@ -248,11 +283,14 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       durationMs: Date.now() - startedAt,
     });
 
-    return NextResponse.json({
-      deviceId: device.id,
-      command,
-      safety,
-    });
+    return NextResponse.json(
+      {
+        deviceId: device.id,
+        command,
+        safety,
+      },
+      { headers: quotaHeaders },
+    );
   } catch (error) {
     await recordAuditLog({
       ...auditActor,

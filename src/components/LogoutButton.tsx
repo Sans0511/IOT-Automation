@@ -43,7 +43,7 @@ export function LogoutButton({ className = "" }: { className?: string }) {
 
       if (response.status === 401) {
         // The session is already gone; finish the navigation anyway.
-        window.location.replace("/login");
+        window.location.replace("/login?loggedOut=1");
         return;
       }
 
@@ -51,7 +51,7 @@ export function LogoutButton({ className = "" }: { className?: string }) {
         throw new Error(data?.error ?? "Unable to log out right now.");
       }
 
-      window.location.replace("/login");
+      window.location.replace("/login?loggedOut=1");
     } catch (logoutError) {
       setError(
         logoutError instanceof RequestTimeoutError

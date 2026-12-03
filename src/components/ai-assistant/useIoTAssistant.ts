@@ -1,10 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { describeAssistantFailure } from "@/lib/client-errors";
+import { describeAssistantFailure, describeNetworkFailure } from "@/lib/client-errors";
 import {
   AI_HEADER_TIMEOUT_MS,
-  fetchWithTimeout,
   RequestTimeoutError,
 } from "@/lib/client-request";
 import { fetchWithSessionRetry } from "@/lib/client-session";
@@ -279,11 +278,7 @@ export function useIoTAssistant() {
       clearTimeout(headerTimeout);
 
       if (headerTimedOut) {
-        setError({
-          message: "The assistant is taking too long to respond.",
-          hint: "Check your connection and try again. / சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும்.",
-          retryable: true,
-        });
+        setError(describeNetworkFailure(new RequestTimeoutError(AI_HEADER_TIMEOUT_MS)));
         dropEmptyAssistant();
       } else if (controller.signal.aborted) {
         update((message) => ({ ...message, stopped: true }));
@@ -291,12 +286,7 @@ export function useIoTAssistant() {
         const info =
           caught instanceof AssistantRequestError
             ? caught.info
-            : {
-                message: "Unable to reach the assistant.",
-                hint:
-                  caught instanceof Error ? caught.message : "Network error.",
-                retryable: true,
-              };
+            : describeNetworkFailure(caught);
 
         setError(info);
         dropEmptyAssistant();
@@ -351,7 +341,8 @@ export function useIoTAssistant() {
     }));
 
     // Consume the single-use token and record the rejection server-side.
-    void fetchWithTimeout(
+    // Refresh-and-retry once so an expired access token cannot skip the audit.
+    void fetchWithSessionRetry(
       `/api/ai/confirmations/${encodeURIComponent(confirmation.id)}/cancel`,
       {
         method: "POST",

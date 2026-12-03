@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  describeAdminFailure,
   describeAssistantFailure,
   describeDeviceCommandFailure,
   describeLoginFailure,
@@ -28,10 +29,10 @@ test("assistant 429 explains the daily limit and reset time", () => {
   assert.equal(notice.retryable, false);
 });
 
-test("assistant 429 falls back to the UTC reset hint", () => {
+test("assistant 429 falls back to a retry-after-reset hint", () => {
   const notice = describeAssistantFailure(429, null, null);
 
-  assert.match(notice.hint, /UTC midnight/i);
+  assert.match(notice.hint, /after the daily reset/i);
 });
 
 test("assistant 503 surfaces configuration guidance", () => {
@@ -50,11 +51,23 @@ test("assistant 400 is retryable and keeps the server message", () => {
   assert.equal(notice.retryable, true);
 });
 
+test("assistant 502 and 504 are temporary and retryable", () => {
+  for (const status of [502, 504]) {
+    const notice = describeAssistantFailure(status, null);
+
+    assert.equal(
+      notice.message,
+      "The AI assistant is temporarily unavailable.",
+    );
+    assert.equal(notice.retryable, true);
+  }
+});
+
 test("assistant unexpected statuses are retryable", () => {
-  const notice = describeAssistantFailure(502, null);
+  const notice = describeAssistantFailure(418, null);
 
   assert.equal(notice.message, "The assistant is unavailable right now.");
-  assert.match(notice.hint, /502/);
+  assert.match(notice.hint, /418/);
   assert.equal(notice.retryable, true);
 });
 
@@ -105,4 +118,26 @@ test("network timeouts are distinguished from generic network errors", () => {
   assert.equal(timeout.message, "The request took too long.");
   assert.equal(network.message, "Unable to reach the server.");
   assert.match(network.hint, /இணைப்பை/);
+});
+
+test("admin 503 reassures that changes were not saved", () => {
+  const notice = describeAdminFailure(503, null);
+
+  assert.equal(notice.message, "The server is temporarily unavailable.");
+  assert.match(notice.hint, /were not saved/i);
+  assert.equal(notice.retryable, true);
+});
+
+test("admin 409 keeps the conflict explanation from the server", () => {
+  const notice = describeAdminFailure(409, "Email already exists");
+
+  assert.equal(notice.message, "That change conflicts with existing data.");
+  assert.equal(notice.hint, "Email already exists");
+});
+
+test("admin 401 is a session problem and is not retryable", () => {
+  const notice = describeAdminFailure(401, null);
+
+  assert.equal(notice.retryable, false);
+  assert.match(notice.hint, /மீண்டும் உள்நுழையவும்/);
 });

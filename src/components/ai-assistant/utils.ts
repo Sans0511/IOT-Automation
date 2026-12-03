@@ -77,6 +77,8 @@ const TOOL_LABELS: Record<string, string> = {
   getLatestTelemetry: "Read latest telemetry",
   getHistoricalSummary: "Checked historical trends",
   getRecentAlerts: "Checked recent alerts",
+  exportFarmReportExcel: "Prepared Excel report",
+  exportFarmReportPdf: "Prepared PDF report",
   prepareDeviceCommand: "Prepared device command",
   confirmAndExecuteDeviceCommand: "Executed device command",
 };

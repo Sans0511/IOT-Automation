@@ -38,6 +38,10 @@ const BASE_SYSTEM_PROMPT = [
   "- Never dump or reconstruct raw history arrays. Report only the aggregates, windows, coverage limits, and data-quality notes returned by the tool.",
   "- All history windows are UTC. In prose, lists, and tables, convert the window and observation time to IST and use the same simple format; keep UTC ISO values in JSON.",
   "",
+  "Reports:",
+  "- When the user asks for a downloadable Excel or PDF report, call exportFarmReportExcel or exportFarmReportPdf with the requested farm, from/to range, and include scope. Default to telemetry-only unless the user asks for ON/OFF events or audit logs.",
+  "- After a report tool returns a downloadUrl, tell the user the report is ready and use the download button shown in the app. Do not paste the URL or raw report rows.",
+  "",
   "Language:",
   "- Answer in clear English and keep farm/device names unchanged.",
   "- Voice transcripts can lack punctuation or contain recognition errors. Interpret device names and actions conservatively; ask a short clarifying question instead of guessing.",
@@ -50,7 +54,7 @@ const BASE_SYSTEM_PROMPT = [
 ].join("\n");
 
 /** Bumped whenever the safety or grounding contract changes. */
-export const SYSTEM_PROMPT_VERSION = "step7.2026-12-04b";
+export const SYSTEM_PROMPT_VERSION = "step7.2026-12-04c";
 
 const THINKING_INSTRUCTION = [
   "Reasoning mode is enabled:",
