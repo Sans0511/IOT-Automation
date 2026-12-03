@@ -4,6 +4,7 @@ import { ConfirmationCard } from "./ConfirmationCard";
 import { Markdown } from "./Markdown";
 import { ReportDownloadActions } from "./ReportDownloadActions";
 import { SafetyNoticeCard } from "./SafetyNoticeCard";
+import { TelemetryChartCard } from "./TelemetryChartCard";
 import { collectPendingConfirmations, parseSafetyNotice } from "./confirmations";
 import { SparkleIcon, SpeakerIcon, SpeakerMutedIcon } from "./icons";
 import type {
@@ -78,7 +79,9 @@ function ToolActivityList({ message }: { message: AssistantMessage }) {
                     : "bg-emerald-500"
               }`}
             />
-            {toolLabel(tool.toolName)}
+            {tool.toolName === "getTelemetryChart"
+              ? "Prepared telemetry chart"
+              : toolLabel(tool.toolName)}
             {running ? "…" : ""}
             {failed ? " — failed" : ""}
           </span>
@@ -181,6 +184,8 @@ export function MessageBubble({
         <ToolActivityList message={message} />
 
         <ReportDownloadActions message={message} />
+
+        <TelemetryChartCard message={message} />
 
         {safetyNotices.map((notice) => (
           <SafetyNoticeCard key={notice.toolCallId} notice={notice} />

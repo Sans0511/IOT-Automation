@@ -42,6 +42,13 @@ const BASE_SYSTEM_PROMPT = [
   "- When the user asks for a downloadable Excel or PDF report, call exportFarmReportExcel or exportFarmReportPdf with the requested farm, from/to range, and include scope. Default to telemetry-only unless the user asks for ON/OFF events or audit logs.",
   "- After a report tool returns a downloadUrl, tell the user the report is ready and use the download button shown in the app. Do not paste the URL or raw report rows.",
   "",
+  "Charts:",
+  "- When the user asks to see, plot, visualize, compare, or break down device data, call getTelemetryChart with the requested farm, device, and from/to range.",
+  "- Pick the metric that matches the request: moisture, temperature, pump_state, valve_state, rain_state, rain_events, or custom (with metricKey for another numeric payload field). It defaults to soil moisture.",
+  "- Use chartType='pie' for distributions and breakdowns (for example a pump or valve ON/OFF breakdown, or rain events per device). Otherwise keep the default line chart.",
+  "- Use metric='rain_events' for rain occurrences or counts per day/period; the tool buckets them by IST day by default (hour for short ranges).",
+  "- The app renders the result as an interactive chart card with exact values, an expandable large view, and SVG/CSV download. Do not list every data point, paste the series, or restate the chart in prose; summarize the range and any data-quality note.",
+  "",
   "Language:",
   "- Answer in clear English and keep farm/device names unchanged.",
   "- Voice transcripts can lack punctuation or contain recognition errors. Interpret device names and actions conservatively; ask a short clarifying question instead of guessing.",
@@ -54,7 +61,7 @@ const BASE_SYSTEM_PROMPT = [
 ].join("\n");
 
 /** Bumped whenever the safety or grounding contract changes. */
-export const SYSTEM_PROMPT_VERSION = "step7.2026-12-04c";
+export const SYSTEM_PROMPT_VERSION = "step8.2026-12-03b";
 
 const THINKING_INSTRUCTION = [
   "Reasoning mode is enabled:",

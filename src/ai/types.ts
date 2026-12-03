@@ -41,6 +41,74 @@ export const aiChatRequestSchema = z.object({
 
 export type AiChatRequest = z.infer<typeof aiChatRequestSchema>;
 
+/** Metric families the assistant can plot in an inline chart. */
+export type TelemetryChartMetric =
+  | "moisture"
+  | "temperature"
+  | "pump_state"
+  | "valve_state"
+  | "rain_state"
+  | "rain_events"
+  | "custom";
+
+export type TelemetryChartType = "line" | "pie";
+
+export type TelemetryChartValueKind = "numeric" | "state" | "count";
+
+/** How numeric readings are grouped before plotting. */
+export type TelemetryChartBucket = "raw" | "hour" | "day";
+
+export interface TelemetryChartPoint {
+  /** ISO-8601 UTC observation or bucket-start time. */
+  at: string;
+  /** Sensor reading, 0/1 state, or bucket count. */
+  value: number;
+  /** Exact display value, e.g. "42%", "OPEN", or "3 events". */
+  label?: string;
+}
+
+export interface TelemetryChartSeries {
+  deviceId: string;
+  deviceName: string;
+  deviceType: string;
+  farmId: string;
+  farmName: string;
+  points: TelemetryChartPoint[];
+}
+
+/** One slice of a pie chart, with its exact formatted value. */
+export interface TelemetryChartSlice {
+  label: string;
+  value: number;
+  display: string;
+}
+
+/** Bounded, data-driven chart rendered by the assistant's chart card. */
+export interface TelemetryChartData {
+  generatedAt: string;
+  metric: TelemetryChartMetric;
+  metricLabel: string;
+  valueKind: TelemetryChartValueKind;
+  chartType: TelemetryChartType;
+  bucket: TelemetryChartBucket;
+  unit: string;
+  filters: {
+    farmId: string;
+    farmName: string;
+    deviceId: string | null;
+    deviceName: string | null;
+    from: string;
+    to: string;
+    include: "telemetry" | "all";
+  };
+  series: TelemetryChartSeries[];
+  slices: TelemetryChartSlice[];
+  pointCount: number;
+  truncated: boolean;
+  note: string;
+  error?: string;
+}
+
 /** Extracts the text content of a user/assistant message. */
 export function readMessageText(message: {
   content?: string;

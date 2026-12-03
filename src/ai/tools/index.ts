@@ -8,6 +8,7 @@ import {
   getDevicesOverview,
   getLatestTelemetry,
   getRecentAlerts,
+  getTelemetryChart,
 } from "./iot-data";
 
 const objectIdSchema = z
@@ -35,6 +36,57 @@ const farmReportExportSchema = z.object({
     .describe(
       "Report scope: 'telemetry' (default) exports only telemetry records; 'all' includes ON/OFF events and audit logs.",
     ),
+});
+
+const telemetryChartSchema = z.object({
+  farmId: farmIdSchema,
+  deviceId: deviceIdSchema,
+  from: z
+    .string()
+    .optional()
+    .describe(
+      "ISO-8601 UTC start of the chart range. Defaults to 7 days before `to`.",
+    ),
+  to: z
+    .string()
+    .optional()
+    .describe("ISO-8601 UTC end of the chart range. Defaults to now."),
+  metric: z
+    .enum([
+      "moisture",
+      "temperature",
+      "pump_state",
+      "valve_state",
+      "rain_state",
+      "rain_events",
+      "custom",
+    ])
+    .optional()
+    .describe(
+      "What to plot: soil moisture (default), temperature, pump ON/OFF state, solenoid valve OPEN/CLOSED state, rain Raining/Dry state, rain event counts per period, or a custom numeric payload key.",
+    ),
+  metricKey: z
+    .string()
+    .optional()
+    .describe(
+      "Payload key to read when metric='custom' (for example 'humidity', 'ph', or 'ec').",
+    ),
+  chartType: z
+    .enum(["line", "pie"])
+    .optional()
+    .describe(
+      "Chart shape. Defaults to line; use pie for a distribution or breakdown such as ON/OFF counts or rain events per device.",
+    ),
+  bucket: z
+    .enum(["raw", "hour", "day"])
+    .optional()
+    .describe(
+      "Group numeric readings into IST hour/day buckets. Rain events default to day buckets (hour for ranges up to 2 days).",
+    ),
+  unit: z
+    .string()
+    .optional()
+    .describe("Unit label for a custom metric, such as '%', '°C', or 'ppm'."),
 });
 
 type FarmReportExportFormat = "excel" | "pdf";
@@ -174,6 +226,13 @@ export function createIoTReadTools(user: AuthenticatedUser) {
           ),
       }),
       execute: async (input) => getHistoricalSummary(user, input),
+    }),
+
+    getTelemetryChart: tool({
+      description:
+        "Return bounded, data-driven chart data for an inline chart card. Reads the requested metric first: numeric telemetry (moisture, temperature, or a custom payload key), stored pump/valve status, or rain-sensor state and rain event counts per period. Supports line (default) and pie charts. Use this whenever the user asks to see, plot, visualize, compare, or break down device data. Pass chartType='pie' for distributions and metric='rain_events' for rain occurrences per day/period. Do not paste the series into the reply.",
+      inputSchema: telemetryChartSchema,
+      execute: async (input) => getTelemetryChart(user, input),
     }),
 
     getRecentAlerts: tool({
