@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { fetchWithTimeout, RequestTimeoutError } from "@/lib/client-request";
 
 export function LogoutButton({ className = "" }: { className?: string }) {
   const [open, setOpen] = useState(false);
@@ -28,22 +29,36 @@ export function LogoutButton({ className = "" }: { className?: string }) {
     setError(null);
 
     try {
-      const response = await fetch("/api/auth/logout", {
-        method: "POST",
-        credentials: "same-origin",
-      });
+      const response = await fetchWithTimeout(
+        "/api/auth/logout",
+        {
+          method: "POST",
+          credentials: "same-origin",
+        },
+        10_000,
+      );
       const data = (await response.json().catch(() => null)) as {
         error?: string;
       } | null;
 
+      if (response.status === 401) {
+        // The session is already gone; finish the navigation anyway.
+        window.location.replace("/login");
+        return;
+      }
+
       if (!response.ok) {
-        throw new Error(data?.error ?? "Unable to log out");
+        throw new Error(data?.error ?? "Unable to log out right now.");
       }
 
       window.location.replace("/login");
     } catch (logoutError) {
       setError(
-        logoutError instanceof Error ? logoutError.message : "Unable to log out",
+        logoutError instanceof RequestTimeoutError
+          ? "Logout took too long. Check your connection and try again."
+          : logoutError instanceof Error
+            ? logoutError.message
+            : "Unable to log out",
       );
       setBusy(false);
     }

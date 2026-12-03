@@ -2,6 +2,11 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import {
+  describeLoginFailure,
+  describeNetworkFailure,
+} from "@/lib/client-errors";
+import { fetchWithTimeout } from "@/lib/client-request";
 
 type LoginResponse = {
   user: {
@@ -26,31 +31,44 @@ export default function LoginPage() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+
+    if (isSubmitting) {
+      return;
+    }
+
     setError(null);
     setIsSubmitting(true);
 
     try {
-      const response = await fetch("/api/auth/login", {
+      const response = await fetchWithTimeout("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
 
-      const data: LoginResponse | ErrorResponse = await response.json();
+      const data = (await response.json().catch(() => null)) as
+        | LoginResponse
+        | ErrorResponse
+        | null;
 
       if (!response.ok) {
-        setError("error" in data ? data.error : "Unable to sign in");
+        const notice = describeLoginFailure(
+          response.status,
+          data && "error" in data ? data.error : null,
+        );
+        setError(`${notice.message} ${notice.hint}`);
         return;
       }
 
-      if (!("user" in data)) {
+      if (!data || !("user" in data)) {
         setError("Unexpected response from the server");
         return;
       }
 
       router.replace("/");
-    } catch {
-      setError("Network error. Please try again.");
+    } catch (caught) {
+      const notice = describeNetworkFailure(caught);
+      setError(`${notice.message} ${notice.hint}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -188,6 +206,7 @@ export default function LoginPage() {
                     type="email"
                     autoComplete="email"
                     required
+                    disabled={isSubmitting}
                     value={email}
                     onChange={(event) => setEmail(event.target.value)}
                     placeholder="operator@farm.io"
@@ -228,6 +247,7 @@ export default function LoginPage() {
                     type={showPassword ? "text" : "password"}
                     autoComplete="current-password"
                     required
+                    disabled={isSubmitting}
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     placeholder="••••••••"
@@ -236,8 +256,9 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={() => setShowPassword((visible) => !visible)}
+                    disabled={isSubmitting}
                     aria-label={showPassword ? "Hide password" : "Show password"}
-                    className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 transition hover:text-slate-600 dark:hover:text-slate-200"
+                    className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 transition hover:text-slate-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:text-slate-200"
                   >
                     {showPassword ? (
                       <svg

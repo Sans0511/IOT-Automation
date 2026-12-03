@@ -58,6 +58,7 @@ export async function GET(request: NextRequest) {
     }
 
     cleanedUp = true;
+    closed = true;
 
     if (heartbeat) {
       clearInterval(heartbeat);

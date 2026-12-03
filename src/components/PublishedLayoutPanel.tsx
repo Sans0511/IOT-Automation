@@ -5,6 +5,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { DeviceCommandDialog } from "@/components/DeviceCommandDialog";
 import { DeviceControls } from "@/components/DeviceControls";
 import {
+  describeDeviceCommandFailure,
+  describeNetworkFailure,
+} from "@/lib/client-errors";
+import {
+  computeReconnectDelay,
+  fetchWithTimeout,
+  MAX_RECONNECT_ATTEMPTS,
+} from "@/lib/client-request";
+import {
   getToggleDeviceCommand,
   isControllableDeviceType,
   type DeviceCommand,
@@ -26,7 +35,11 @@ import {
 } from "@/lib/telemetry";
 
 type StatusMap = Record<string, DeviceMessageEnvelope>;
-type StatusConnectionState = "connecting" | "connected" | "reconnecting";
+type StatusConnectionState =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "offline";
 
 const FarmLayoutViewer = dynamic(
   () => import("@/components/farm-layout/FarmLayoutViewer"),
@@ -54,8 +67,11 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
   const [commandBusy, setCommandBusy] = useState(false);
   const [commandError, setCommandError] = useState<string | null>(null);
   const [commandNotice, setCommandNotice] = useState<string | null>(null);
+  const [streamRetryToken, setStreamRetryToken] = useState(0);
 
   const previousFarmIdRef = useRef(farmId);
+  const reconnectAttemptRef = useRef(0);
+  const commandAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (previousFarmIdRef.current === farmId) {
@@ -63,25 +79,61 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
     }
 
     previousFarmIdRef.current = farmId;
+    reconnectAttemptRef.current = 0;
+    setStatusConnection("connecting");
     setStatuses(farm?.statuses ?? {});
     setTelemetry({});
   }, [farmId, farm?.statuses]);
+
+  useEffect(() => {
+    return () => {
+      commandAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!farmId) {
       return;
     }
 
+    let disposed = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const stream = new EventSource(
       `/api/realtime/stream?farmId=${encodeURIComponent(farmId)}`,
     );
 
     stream.onopen = () => {
+      if (disposed) {
+        return;
+      }
+
+      reconnectAttemptRef.current = 0;
       setStatusConnection("connected");
     };
 
     stream.onerror = () => {
+      if (disposed) {
+        return;
+      }
+
+      // EventSource retries forever on its own. Close it and use a bounded
+      // backoff so an outage or expired session cannot become a request storm.
+      stream.close();
+
+      const attempt = reconnectAttemptRef.current;
+
+      if (attempt >= MAX_RECONNECT_ATTEMPTS) {
+        setStatusConnection("offline");
+        return;
+      }
+
+      reconnectAttemptRef.current = attempt + 1;
       setStatusConnection("reconnecting");
+      retryTimer = setTimeout(() => {
+        if (!disposed) {
+          setStreamRetryToken((token) => token + 1);
+        }
+      }, computeReconnectDelay(attempt));
     };
 
     const handleEvent = (event: Event) => {
@@ -115,11 +167,17 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
     stream.addEventListener("telemetry", handleEvent);
 
     return () => {
+      disposed = true;
+
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+      }
+
       stream.removeEventListener("status", handleEvent);
       stream.removeEventListener("telemetry", handleEvent);
       stream.close();
     };
-  }, [farmId]);
+  }, [farmId, streamRetryToken]);
 
   const runtimeByDevice = useMemo(
     () =>
@@ -148,12 +206,21 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
     [runtimeByDevice],
   );
   const farmName = farm?.name ?? "Pranithi Farms";
-  const statusLabel =
-    statusConnection === "connected"
+  const statusLabel = !farmId
+    ? "No live farm"
+    : statusConnection === "connected"
       ? "Live status"
       : statusConnection === "reconnecting"
         ? "Status reconnecting"
-        : "Status connecting";
+        : statusConnection === "offline"
+          ? "Status offline"
+          : "Status connecting";
+  const statusBadgeClass =
+    farmId && statusConnection === "connected"
+      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+      : farmId && statusConnection === "offline"
+        ? "bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300"
+        : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300";
   const stats = [
     {
       label: "Devices",
@@ -168,6 +235,12 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
       hint: "Configured routes",
     },
   ];
+
+  function retryStatusStream() {
+    reconnectAttemptRef.current = 0;
+    setStatusConnection("connecting");
+    setStreamRetryToken((token) => token + 1);
+  }
 
   function requestCommand(
     device: DeviceCommandTarget,
@@ -215,34 +288,42 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
     }
 
     const target = pendingCommand;
+    const controller = new AbortController();
+    commandAbortRef.current = controller;
     setCommandBusy(true);
     setCommandError(null);
 
     try {
-      const response = await fetch(
+      const response = await fetchWithTimeout(
         `/api/devices/${encodeURIComponent(target.device.id)}/command`,
         {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ command: target.command }),
+          signal: controller.signal,
         },
+        20_000,
       );
-      const data = (await response.json()) as {
+      const data = (await response.json().catch(() => null)) as {
         error?: string;
         safety?: DeviceSafetyResult | null;
-      };
+      } | null;
 
-      if (data.safety) {
+      if (data?.safety) {
         setCommandSafety(data.safety);
       }
 
       if (!response.ok) {
-        setCommandError(data.error ?? "Unable to send command");
+        const notice = describeDeviceCommandFailure(
+          response.status,
+          data?.error ?? null,
+        );
+        setCommandError(`${notice.message} ${notice.hint}`);
         return;
       }
 
-      const warnings = data.safety?.warnings ?? [];
+      const warnings = data?.safety?.warnings ?? [];
 
       setCommandNotice(
         warnings.length > 0
@@ -258,11 +339,20 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
       setPendingCommand(null);
       setCommandSafety(null);
     } catch (error) {
-      setCommandError(
-        error instanceof Error ? error.message : "Unable to send command",
-      );
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      const notice = describeNetworkFailure(error);
+      setCommandError(`${notice.message} ${notice.hint}`);
     } finally {
-      setCommandBusy(false);
+      if (commandAbortRef.current === controller) {
+        commandAbortRef.current = null;
+      }
+
+      if (!controller.signal.aborted) {
+        setCommandBusy(false);
+      }
     }
   }
 
@@ -318,15 +408,22 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
               or valve to toggle it.
             </p>
           </div>
-          <span
-            className={`rounded-full px-3 py-1 text-xs font-medium ${
-              statusConnection === "connected"
-                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
-                : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-            }`}
-          >
-            {statusLabel}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {statusConnection === "offline" ? (
+              <button
+                type="button"
+                onClick={retryStatusStream}
+                className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                Retry live status
+              </button>
+            ) : null}
+            <span
+              className={`rounded-full px-3 py-1 text-xs font-medium ${statusBadgeClass}`}
+            >
+              {statusLabel}
+            </span>
+          </div>
         </div>
         {farm ? (
           <FarmLayoutViewer

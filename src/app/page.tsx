@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { AssistantPanel } from "@/components/ai-assistant/AssistantPanel";
 import { PublishedLayoutPanel } from "@/components/PublishedLayoutPanel";
@@ -12,21 +13,24 @@ export default async function Home() {
   await connection();
   const cookieStore = await cookies();
   const user = verifyAccessToken(cookieStore.get("access_token")?.value ?? "");
-  const publishedLayouts = user
-    ? await getPublishedLayoutsByEmail(user.email)
-    : null;
+
+  if (!user) {
+    redirect("/login");
+  }
+
+  const publishedLayouts = await getPublishedLayoutsByEmail(user.email);
   const farm = publishedLayouts?.farms[0] ?? null;
   const farmName = farm?.name ?? "No published farm";
 
   return (
     <main className="flex min-h-screen flex-1 bg-zinc-50 font-sans dark:bg-black">
       <div className="flex w-full flex-col lg:flex-row">
-        <UserSidebar role={user?.role ?? "USER"} farmName={farmName} />
+        <UserSidebar role={user.role} farmName={farmName} />
         <div className="min-w-0 flex-1 px-5 py-8 sm:px-8 lg:py-10">
           <PublishedLayoutPanel key={farm?.id ?? "none"} farm={farm} />
         </div>
       </div>
-      {user ? <AssistantPanel farmName={farm?.name ?? null} /> : null}
+      <AssistantPanel farmName={farm?.name ?? null} />
     </main>
   );
 }

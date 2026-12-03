@@ -463,6 +463,9 @@ mosquitto_pub -h <host> -p 8883 -u <user> -P <pass> -q 1 \
 | Keeps redirecting to `/login` | Check `JWT_ACCESS_SECRET`, the `access_token` cookie, and cookie expiry |
 | `/admin` sends you to `/` | The user's role isn't `ADMIN` |
 | Dashboard says "reconnecting" | Check `/api/realtime/stream`, `REDIS_URL`, and that the MQTT worker is running |
+| Dashboard says "Status offline" | The bounded stream retries were exhausted; use **Retry live status** after checking Redis and the worker |
+| AI chat says the daily limit was reached | Wait for the UTC reset shown in the quota pill, or raise `AI_DAILY_LIMIT` |
+| Login or a device command times out | Check the network and retry once; clients never retry in a loop |
 | SSE stream `401` | Sign in again; secrets must match across web processes |
 | SSE stream `404` | Farm not found, or not yours |
 | Gauge empty | Start the worker and simulator; check topic, sensor ID, and EMQX subscribe ACL |
@@ -473,6 +476,22 @@ mosquitto_pub -h <host> -p 8883 -u <user> -P <pass> -q 1 \
 | Prisma errors | Use `6.19.3`; run `db:generate` and `db:push` |
 | `:3001/health/ready` is `503` | The optional WS/health service is running but MongoDB, Redis, or MQTT is unhealthy |
 | Logout doesn't end the session | Check the `refresh_token` cookie, Redis availability, and `POST /api/auth/logout` |
+
+---
+
+## Stability and low-overhead operation
+
+The dashboard is designed to stay quiet when nothing is changing:
+
+- **No client polling loops.** Live device status arrives through one same-origin SSE connection per open dashboard (`GET /api/realtime/stream`), with a 15-second heartbeat.
+- **Bounded reconnects.** If the stream drops, the browser closes it and retries with exponential backoff (2s, 4s, 8s, 16s, 30s). After 5 failed attempts it stops and shows **Status offline** with a manual **Retry live status** button. Nothing retries in the background after that.
+- **Explicit request timeouts.** Login and logout use 10-15s limits, manual device commands use 20s, and AI chat waits at most 30s for response headers. A timeout shows a friendly retry message instead of hanging.
+- **AI quota failures are explicit.** Chat streams are never retried automatically. A `429` shows the daily limit and reset time; a degraded Redis quota check fails open and is labelled `Quota check degraded`.
+- **Confirmation safety is preserved.** Tokens stay short-lived and single-use. Countdown timers stop at expiry, cancel consumes the token, and command requests do not retry automatically.
+- **Best-effort audit logging.** A failed audit write is logged but is not retried in a loop and never blocks the device command response.
+- **Low serverless overhead.** The web process has no background timers or jobs. Long-lived work (MQTT ingest, history sampling) runs in the external worker; SSE subscribers are closed and Redis subscriptions released on disconnect.
+
+On Vercel, keep the function timeout above the expected SSE session length and make sure no proxy buffers `/api/realtime/stream`.
 
 ---
 

@@ -1,6 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { describeAssistantFailure } from "@/lib/client-errors";
+import {
+  AI_HEADER_TIMEOUT_MS,
+  fetchWithTimeout,
+  RequestTimeoutError,
+} from "@/lib/client-request";
 import {
   buildApiHistory,
   confirmationToPrompt,
@@ -72,78 +78,17 @@ async function readErrorPayload(
   }
 }
 
-function formatResetTime(value: string | null): string | null {
-  if (!value) {
-    return null;
-  }
-
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return null;
-  }
-
-  return date.toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
-
 function describeHttpError(
   response: Response,
   payload: Record<string, unknown> | null,
 ): AssistantErrorInfo {
   const serverMessage =
     payload && typeof payload.error === "string" ? payload.error : null;
+  const resetAt =
+    response.headers.get("X-AI-RateLimit-Reset") ??
+    (payload && typeof payload.resetAt === "string" ? payload.resetAt : null);
 
-  if (response.status === 401) {
-    return {
-      message: "Your session expired.",
-      hint: "Sign in again, then reopen Farm Copilot.",
-      retryable: false,
-    };
-  }
-
-  if (response.status === 429) {
-    const resetAt = formatResetTime(
-      response.headers.get("X-AI-RateLimit-Reset") ??
-        (payload && typeof payload.resetAt === "string"
-          ? payload.resetAt
-          : null),
-    );
-
-    return {
-      message: "Daily AI request limit reached.",
-      hint: resetAt
-        ? `Your quota resets at ${resetAt}.`
-        : "Try again after the daily reset (UTC midnight).",
-      retryable: false,
-    };
-  }
-
-  if (response.status === 503) {
-    return {
-      message: "The AI assistant is not configured.",
-      hint:
-        serverMessage ??
-        "Add AI_API_KEY to the server environment and restart the app.",
-      retryable: false,
-    };
-  }
-
-  if (response.status === 400) {
-    return {
-      message: "The assistant could not accept that request.",
-      hint: serverMessage ?? "Try rewording your message.",
-      retryable: true,
-    };
-  }
-
-  return {
-    message: "The assistant is unavailable right now.",
-    hint: serverMessage ?? `Request failed with status ${response.status}.`,
-    retryable: true,
-  };
+  return describeAssistantFailure(response.status, serverMessage, resetAt);
 }
 
 export function useIoTAssistant() {
@@ -213,6 +158,28 @@ export function useIoTAssistant() {
       );
     };
 
+    const dropEmptyAssistant = () => {
+      setMessages((current) =>
+        current.filter(
+          (message) =>
+            !(
+              message.id === assistantId &&
+              !message.text &&
+              !message.reasoning &&
+              message.tools.length === 0
+            ),
+        ),
+      );
+    };
+
+    // The provider can be slow to send headers. Bound that wait explicitly
+    // instead of leaving the user on a request that may never settle.
+    let headerTimedOut = false;
+    const headerTimeout = setTimeout(() => {
+      headerTimedOut = true;
+      controller.abort(new RequestTimeoutError(AI_HEADER_TIMEOUT_MS));
+    }, AI_HEADER_TIMEOUT_MS);
+
     try {
       const response = await fetch("/api/ai/chat", {
         method: "POST",
@@ -227,6 +194,7 @@ export function useIoTAssistant() {
         signal: controller.signal,
       });
 
+      clearTimeout(headerTimeout);
       setQuota((previous) => updateQuotaFromHeaders(response.headers, previous));
 
       if (!response.ok) {
@@ -304,7 +272,16 @@ export function useIoTAssistant() {
           : message,
       );
     } catch (caught) {
-      if (controller.signal.aborted) {
+      clearTimeout(headerTimeout);
+
+      if (headerTimedOut) {
+        setError({
+          message: "The assistant is taking too long to respond.",
+          hint: "Check your connection and try again. / சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும்.",
+          retryable: true,
+        });
+        dropEmptyAssistant();
+      } else if (controller.signal.aborted) {
         update((message) => ({ ...message, stopped: true }));
       } else {
         const info =
@@ -318,19 +295,10 @@ export function useIoTAssistant() {
               };
 
         setError(info);
-        setMessages((current) =>
-          current.filter(
-            (message) =>
-              !(
-                message.id === assistantId &&
-                !message.text &&
-                !message.reasoning &&
-                message.tools.length === 0
-              ),
-          ),
-        );
+        dropEmptyAssistant();
       }
     } finally {
+      clearTimeout(headerTimeout);
       streamingRef.current = false;
       setIsStreaming(false);
 
@@ -371,12 +339,13 @@ export function useIoTAssistant() {
     }));
 
     // Consume the single-use token and record the rejection server-side.
-    void fetch(
+    void fetchWithTimeout(
       `/api/ai/confirmations/${encodeURIComponent(confirmation.id)}/cancel`,
       {
         method: "POST",
         credentials: "same-origin",
       },
+      10_000,
     ).catch(() => {
       // The token expires on its own if the audit/cancel request fails.
     });

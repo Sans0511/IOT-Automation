@@ -45,8 +45,24 @@ export function ConfirmationCard({
       return;
     }
 
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const tick = () => {
+      const current = Date.now();
+      setNow(current);
+
+      if (current >= expiresAt && timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    timer = setInterval(tick, 1_000);
+
+    return () => {
+      if (timer) {
+        clearInterval(timer);
+      }
+    };
   }, [state, hasExpiry, expiresAt]);
 
   const badgeClass =
