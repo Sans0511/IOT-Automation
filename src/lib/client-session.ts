@@ -11,18 +11,6 @@
 import { fetchWithTimeout } from "./client-request";
 
 let refreshPromise: Promise<boolean> | null = null;
-
-/**
- * One silent session restore per page load.
- *
- * The access token lives for 15 minutes while the refresh token lasts 7 days.
- * Without this, navigating to `/` after 15 minutes redirects to `/login` even
- * though the user is still signed in. Returns `true` only when a new access
- * token was issued, and never retries in a loop.
- *
- * NOTE: sessionRestoreAttempted is reset when the login page (/login) is loaded,
- * so that session restoration can attempt fresh on each page visit.
- */
 let sessionRestoreAttempted = false;
 
 /**
@@ -53,13 +41,19 @@ export function createIoTReadTools() {
   return {};
 }
 
+/** Re-arms the one-shot restore when the login page is entered. */
+export function resetSessionRestore(): void {
+  sessionRestoreAttempted = false;
+}
+
 /**
  * One silent session restore per page load.
  *
  * The access token lives for 15 minutes while the refresh token lasts 7 days.
  * Without this, navigating to `/` after 15 minutes redirects to `/login` even
  * though the user is still signed in. Returns `true` only when a new access
- * token was issued, and never retries in a loop.
+ * token was issued, and never retries in a loop. The login page re-arms the
+ * attempt via resetSessionRestore() on each visit.
  */
 export function restoreSessionOnce(): Promise<boolean> {
   if (sessionRestoreAttempted) {

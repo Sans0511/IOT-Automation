@@ -7,7 +7,10 @@ import {
   describeNetworkFailure,
 } from "@/lib/client-errors";
 import { fetchWithTimeout } from "@/lib/client-request";
-import { restoreSessionOnce } from "@/lib/client-session";
+import {
+  resetSessionRestore,
+  restoreSessionOnce,
+} from "@/lib/client-session";
 
 type LoginResponse = {
   user: {
@@ -35,6 +38,7 @@ export default function LoginPage() {
   // /login because of that (the server cannot refresh on its own), restore the
   // 7-day refresh session once instead of asking the user to sign in again.
   useEffect(() => {
+    resetSessionRestore();
     const params = new URLSearchParams(window.location.search);
 
     if (params.get("loggedOut") === "1") {
@@ -42,6 +46,8 @@ export default function LoginPage() {
     }
 
     let active = true;
+    // Synchronizing the banner with the async restore is intentional here.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setIsRestoringSession(true);
 
     void restoreSessionOnce().then((restored) => {

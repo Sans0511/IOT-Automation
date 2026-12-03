@@ -15,10 +15,19 @@ interface RedisState {
   connection: Promise<Client> | null;
 }
 
+/**
+ * A token replaced within this window stays acceptable, so parallel tabs and
+ * interrupted retries settle instead of tripping reuse detection. Kept short
+ * so a genuinely replayed token is still detected promptly.
+ */
+export const REFRESH_ROTATION_GRACE_SECONDS = 5 * 60;
+
 export interface RefreshSession {
   tokenHash: string;
   familyId: string;
   expiresAtSeconds: number;
+  /** Unix seconds when the current token was signed, for rotation grace. */
+  issuedAtSeconds?: number;
 }
 
 const globalForRedis = globalThis as unknown as {
@@ -157,7 +166,10 @@ function isRefreshSession(value: unknown): value is RefreshSession {
     typeof session.tokenHash === "string" &&
     typeof session.familyId === "string" &&
     typeof session.expiresAtSeconds === "number" &&
-    Number.isFinite(session.expiresAtSeconds)
+    Number.isFinite(session.expiresAtSeconds) &&
+    (session.issuedAtSeconds === undefined ||
+      (typeof session.issuedAtSeconds === "number" &&
+        Number.isFinite(session.issuedAtSeconds)))
   );
 }
 
