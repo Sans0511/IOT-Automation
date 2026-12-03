@@ -34,6 +34,41 @@ export interface AssistantMessage {
 
 export type ConfirmationState = "confirmed" | "cancelled";
 
+export interface SafetyConditionView {
+  code: string;
+  severity: "blocker" | "warning";
+  message: string;
+  messageTa: string | null;
+  observedAt: string | null;
+}
+
+export interface SafetyStateView {
+  state: string;
+  active: boolean;
+  stale: boolean;
+  online: boolean;
+  observedAt: string | null;
+}
+
+/** UI-safe subset of the structured safety result returned by AI tools. */
+export interface SafetyView {
+  allowed: boolean;
+  blockers: SafetyConditionView[];
+  warnings: SafetyConditionView[];
+  currentState: SafetyStateView | null;
+  checkedAt: string | null;
+  rainDetected: boolean;
+}
+
+export interface SafetyNotice {
+  toolCallId: string;
+  tone: "blocked" | "warning" | "success" | "error";
+  title: string;
+  detail: string | null;
+  deviceName: string | null;
+  conditions: SafetyConditionView[];
+}
+
 export interface PendingConfirmation {
   /** Short-lived, single-use token returned by prepareDeviceCommand. */
   id: string;
@@ -49,6 +84,7 @@ export interface PendingConfirmation {
   expiresAt: string | null;
   expiresInSeconds: number | null;
   cacheDegraded: boolean;
+  safety: SafetyView | null;
 }
 
 export interface AssistantQuota {

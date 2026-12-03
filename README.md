@@ -40,6 +40,7 @@ All long-running processes must share the same MongoDB, Redis, MQTT, and JWT set
 - **Green & White dashboard** with a responsive sidebar, role-aware navigation, and logout with confirmation.
 - **Digital twin layout:** `1200x800` React-Konva canvas with device placements, background items, flow connections, drag-to-arrange editing, and fullscreen viewing.
 - **Remote device control:** double-click a pump or valve to open a green confirmation modal, then publish `ON` or `OFF` through cloud MQTT.
+- **Pre-execution safety checks:** pump/valve commands are checked for offline devices, active rain, redundant state changes, and stale or missing live data before the confirmation modal or Copilot executes anything.
 - **Live visuals:** device status updates over SSE, animated raindrops when a rain detector reports `RAINING`, plus `STALE` and `OFFLINE` states.
 - **Layout versioning:** saves are conflict-safe; a stale save returns `409` so the editor can be reloaded before saving again.
 - **Admin management:** admin-only users, farms, and layout routes. Users can only access their own farms.
@@ -190,7 +191,7 @@ The web app needs the publish rule for commands. The external MQTT worker needs 
 
 ## Live flows
 
-**Command:** Double-click a pump/valve → green confirmation modal → API checks access and device type → publishes MQTT command with QoS 1 → UI updates optimistically → real device status replaces it.
+**Command:** Double-click a pump/valve → green confirmation modal shows the target, requested action, current state, and pre-execution safety conditions → user confirms → `POST /api/devices/{id}/command` re-checks access, device type, and live safety (offline, stale/no-data, active rain, redundant state) → publishes MQTT command with QoS 1 → UI updates optimistically → real device status replaces it. A blocked command returns `409` with `code: "SAFETY_BLOCKED"` and a structured `safety` payload; nothing is published.
 
 **Status:** Device or command result → cloud MQTT → external worker → Redis cache and Pub/Sub → `/api/realtime/stream` SSE → dashboard.
 
@@ -203,6 +204,30 @@ The web app needs the publish rule for commands. The external MQTT worker needs 
 **Rain:** A `RAIN_DETECTION` device reporting `RAINING` enables animated raindrops over the published layout.
 
 **SSE client:** Reconnects automatically; the browser's `EventSource` handles retries.
+
+---
+
+## Device command safety
+
+Pump and valve commands pass the same shared safety engine (`src/lib/device-safety.ts`) in the dashboard, the HTTP command route, and Copilot. Checks use cached live status/telemetry plus every `RAIN_DETECTION` device on the same farm.
+
+| Condition | Severity | Behavior |
+| --- | --- | --- |
+| Device reports `OFFLINE` | Blocker | Command cannot be prepared or executed |
+| Active `RAINING` and the request turns irrigation `ON` | Blocker | Turning irrigation `OFF` remains allowed |
+| Redundant state change (already running/open or stopped/closed) | Blocker | Command is rejected so duplicate MQTT messages are not sent |
+| Status/telemetry is `STALE` | Warning | Command is allowed after the warning is shown and confirmed |
+| No live status/telemetry yet | Warning | Current state is reported as unknown; command is allowed after confirmation |
+
+Each condition carries a stable `code`, severity, English `message`, Tamil `messageTa`, and the observation time when available. A blocked result also includes the current runtime state and the active rain devices.
+
+**Copilot confirmation flow**
+
+1. `prepareDeviceCommand` runs the safety checks and either returns `confirmation_required` with a short-lived token or `blocked` with structured blockers. It never publishes MQTT.
+2. The confirmation card shows the farm, device, requested action, current state, warnings/blockers, and token expiry. Copilot explains every condition in the user's language (English or Tamil).
+3. `confirmAndExecuteDeviceCommand` can only run in a later chat request with the exact `confirmationId`, `deviceId`, and `state`. It re-runs ownership and safety checks, then consumes the token so it cannot be replayed.
+4. Rejections are audited: expired/used/mismatched tokens, user mismatch, same-request execution, device changes, safety blockers, and user cancellation. Cancelling in the UI consumes the token through `POST /api/ai/confirmations/{id}/cancel`.
+5. If Redis is unavailable, preparation fails closed (no token is issued). If live status cannot be read, the command is prepared with a cache-degraded warning and the safety result reports unknown/no live data; audit context records `cacheDegraded`.
 
 ---
 
@@ -229,9 +254,9 @@ Every Copilot request and device command writes a best-effort `AuditLog` row to 
 | --- | --- | --- |
 | `AI_CHAT` | `chat.request` | Chat start/completion/abort/failure, model, step count, tool-call count, finish reason, duration |
 | `AI_TOOL` | `tool.call` | Each AI tool call (read or control), sanitized inputs/outputs, outcome, error code/message, tool duration |
-| `AI_CONTROL` | `device.command.prepare` | Prepared pump/valve command intent, device scope, confirmation rejected/unavailable |
-| `AI_CONTROL` | `device.command` | Confirmed command execution, MQTT publish success/failure, cache result |
-| `HTTP_DEVICE_COMMAND` | `device.command` | `POST /api/devices/{id}/command` intent, not-found/forbidden/non-controllable rejection, MQTT success/failure |
+| `AI_CONTROL` | `device.command.prepare` | Prepared pump/valve command intent, device scope, safety warnings/blockers, confirmation rejected/unavailable |
+| `AI_CONTROL` | `device.command` | Confirmed execution outcome, safety blockers/warnings, MQTT publish success/failure, cache result, confirmation rejection/cancellation |
+| `HTTP_DEVICE_COMMAND` | `device.command` | `POST /api/devices/{id}/command` intent, not-found/forbidden/non-controllable rejection, safety blockers/warnings, MQTT success/failure |
 
 Shared fields: `createdAt`, `actorType` (`USER`/`SYSTEM`), `userId`, `userEmail`, `userRole`, `sessionId`, `requestId`, `source`, `action`, `toolName`, `farmId`, `deviceId`, `outcome` (`success`/`failure`/`error`), `summary`, `input`, `context`, `errorCode`, `errorMessage`, and `durationMs`.
 
@@ -284,11 +309,12 @@ Rows are not deleted automatically. Add a MongoDB TTL index on `createdAt` (or a
 | Auth | `POST /api/auth/login` · `POST /api/auth/refresh` · `POST /api/auth/logout` · `POST /api/auth/register` (admin) |
 | Farms | `GET/POST /api/farms` · `GET/PATCH/DELETE /api/farms/{id}` |
 | Devices | `GET/POST /api/devices` · `GET/PATCH/DELETE /api/devices/{id}` |
-| Command | `POST /api/devices/{id}/command` with `{ "command": "ON" }` |
+| Command | `POST /api/devices/{id}/command` with `{ "command": "ON" }` (returns `safety`; `409 SAFETY_BLOCKED` when blocked) |
 | Layout | `GET /api/layout?email=` |
 | Dashboard realtime SSE | `GET /api/realtime/stream?farmId=` |
 | Telemetry SSE | `GET /api/telemetry/stream?farmId=&deviceId=` |
 | Copilot | `POST /api/ai/chat` (access-token cookie, SSE UI message stream) |
+| Copilot confirmations | `POST /api/ai/confirmations/{id}/cancel` (consumes a prepared token and audits the rejection) |
 | Admin | `/api/admin/farms`, `/api/admin/farms/{id}/layout` (GET/PUT), `/api/admin/users/{id}` |
 | Optional WS/health service | `GET :3001/health` · `GET :3001/health/ready` only when `npm run ws:server` is running |
 

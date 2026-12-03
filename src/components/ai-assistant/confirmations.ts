@@ -2,6 +2,10 @@ import type {
   AssistantMessage,
   ConfirmationState,
   PendingConfirmation,
+  SafetyConditionView,
+  SafetyNotice,
+  SafetyStateView,
+  SafetyView,
   ToolActivity,
 } from "./types";
 import { isRecord } from "./utils";
@@ -27,6 +31,75 @@ function readTrimmedString(
   return typeof value === "string" && value.trim().length > 0
     ? value.trim()
     : null;
+}
+
+function parseSafetyCondition(value: unknown): SafetyConditionView | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const severity = value.severity;
+  const code = readTrimmedString(value, "code");
+  const message = readTrimmedString(value, "message");
+
+  if (
+    !code ||
+    !message ||
+    (severity !== "blocker" && severity !== "warning")
+  ) {
+    return null;
+  }
+
+  return {
+    code,
+    severity,
+    message,
+    messageTa: readTrimmedString(value, "messageTa"),
+    observedAt: readTrimmedString(value, "observedAt"),
+  };
+}
+
+function parseSafetyConditions(value: unknown): SafetyConditionView[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value
+    .slice(0, 10)
+    .map(parseSafetyCondition)
+    .filter((condition): condition is SafetyConditionView =>
+      Boolean(condition),
+    );
+}
+
+function parseSafetyState(value: unknown): SafetyStateView | null {
+  if (!isRecord(value) || typeof value.state !== "string") {
+    return null;
+  }
+
+  return {
+    state: value.state,
+    active: value.active === true,
+    stale: value.stale === true,
+    online: value.online === true,
+    observedAt: readTrimmedString(value, "observedAt"),
+  };
+}
+
+/** Validates the UI-safe subset of a structured safety result. */
+export function parseSafetyView(value: unknown): SafetyView | null {
+  if (!isRecord(value) || typeof value.allowed !== "boolean") {
+    return null;
+  }
+
+  return {
+    allowed: value.allowed,
+    blockers: parseSafetyConditions(value.blockers),
+    warnings: parseSafetyConditions(value.warnings),
+    currentState: parseSafetyState(value.currentState),
+    checkedAt: readTrimmedString(value, "checkedAt"),
+    rainDetected: value.rainDetected === true,
+  };
 }
 
 /**
@@ -76,9 +149,13 @@ export function parsePreparedConfirmation(
     return null;
   }
 
-  const currentState = isRecord(output.currentState)
-    ? readTrimmedString(output.currentState, "state")
-    : null;
+  const safety = parseSafetyView(output.safety);
+  const currentState =
+    (isRecord(output.currentState)
+      ? readTrimmedString(output.currentState, "state")
+      : null) ??
+    safety?.currentState?.state ??
+    null;
 
   return {
     id,
@@ -99,6 +176,7 @@ export function parsePreparedConfirmation(
         ? output.expiresInSeconds
         : null,
     cacheDegraded: output.cacheDegraded === true,
+    safety,
   };
 }
 
@@ -116,15 +194,109 @@ export function collectPendingConfirmations(
     );
 }
 
+/**
+ * Extracts a compact user-facing notice for blocked commands, execution
+ * failures, and successful executions that carried safety warnings.
+ */
+export function parseSafetyNotice(tool: ToolActivity): SafetyNotice | null {
+  if (
+    tool.state !== "output-available" ||
+    (tool.toolName !== "prepareDeviceCommand" &&
+      tool.toolName !== "confirmAndExecuteDeviceCommand")
+  ) {
+    return null;
+  }
+
+  const output = tool.output;
+
+  if (!isRecord(output)) {
+    return null;
+  }
+
+  const safety = parseSafetyView(output.safety);
+  const action = isRecord(output.action) ? output.action : null;
+  const device = isRecord(output.device) ? output.device : null;
+  const deviceName =
+    (action ? readTrimmedString(action, "deviceName") : null) ??
+    (device ? readTrimmedString(device, "name") : null);
+  const error = readTrimmedString(output, "error");
+  const conditions = safety
+    ? [...safety.blockers, ...safety.warnings]
+    : [];
+
+  const blocked =
+    output.status === "blocked" || output.code === "SAFETY_BLOCKED";
+
+  if (blocked) {
+    return {
+      toolCallId: tool.toolCallId,
+      tone: "blocked",
+      title: deviceName
+        ? `Command blocked for ${deviceName}`
+        : "Command blocked by safety checks",
+      detail: error,
+      deviceName,
+      conditions,
+    };
+  }
+
+  if (
+    tool.toolName === "confirmAndExecuteDeviceCommand" &&
+    output.ok === true &&
+    output.status === "executed"
+  ) {
+    const warnings = safety?.warnings ?? [];
+
+    return {
+      toolCallId: tool.toolCallId,
+      tone: warnings.length > 0 ? "warning" : "success",
+      title:
+        warnings.length > 0
+          ? `Command sent with ${warnings.length} safety warning(s)`
+          : "Command sent",
+      detail: readTrimmedString(output, "message"),
+      deviceName,
+      conditions: warnings,
+    };
+  }
+
+  if (
+    tool.toolName === "confirmAndExecuteDeviceCommand" &&
+    output.ok === false
+  ) {
+    return {
+      toolCallId: tool.toolCallId,
+      tone: "error",
+      title: deviceName
+        ? `Command failed for ${deviceName}`
+        : "Command failed",
+      detail: error,
+      deviceName,
+      conditions,
+    };
+  }
+
+  return null;
+}
+
 /** Explicit confirmation text sent as the next user turn. */
 export function confirmationToPrompt(
   confirmation: PendingConfirmation,
 ): string {
+  const warnings = confirmation.safety?.warnings ?? [];
+
   return [
     `I explicitly confirm the prepared command: ${confirmation.requestedLabel} ${confirmation.deviceName} on ${confirmation.farmName}.`,
     `confirmationId: ${confirmation.id}`,
     `deviceId: ${confirmation.deviceId}`,
     `state: ${confirmation.requestedState}`,
+    ...(warnings.length > 0
+      ? [
+          `Safety warnings acknowledged: ${warnings
+            .map((warning) => warning.message)
+            .join(" | ")}`,
+        ]
+      : []),
     "Execute it now with confirmAndExecuteDeviceCommand using these exact values.",
   ].join("\n");
 }
@@ -168,7 +340,13 @@ export function buildApiHistory(
       notes.push(
         `[Pending device command: confirmationId=${confirmation.id}, deviceId=${confirmation.deviceId}, state=${confirmation.requestedState}, action=${confirmation.requestedLabel} ${confirmation.deviceName} on ${confirmation.farmName}. It has NOT been executed and is awaiting explicit user confirmation${
           confirmation.expiresAt ? ` (expires ${confirmation.expiresAt})` : ""
-        }.]`,
+        }.${
+          confirmation.safety?.warnings.length
+            ? ` Safety warnings: ${confirmation.safety.warnings
+                .map((warning) => warning.message)
+                .join(" ")}`
+            : ""
+        }]`,
       );
     }
 

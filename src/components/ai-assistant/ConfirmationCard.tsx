@@ -35,7 +35,10 @@ export function ConfirmationCard({
     ? Math.max(0, Math.ceil((expiresAt - now) / 1000))
     : null;
   const expired = state === undefined && remainingSeconds === 0;
-  const active = state === undefined && !expired;
+  const blockers = confirmation.safety?.blockers ?? [];
+  const warnings = confirmation.safety?.warnings ?? [];
+  const blocked = blockers.length > 0 || confirmation.safety?.allowed === false;
+  const active = state === undefined && !expired && !blocked;
 
   useEffect(() => {
     if (state || !hasExpiry || expiresAt <= Date.now()) {
@@ -49,8 +52,8 @@ export function ConfirmationCard({
   const badgeClass =
     state === "confirmed"
       ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-      : expired
-        ? "bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+      : expired || blocked
+        ? "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300"
         : "bg-slate-900/5 text-slate-600 dark:bg-slate-100/10 dark:text-slate-300";
 
   return (
@@ -68,9 +71,11 @@ export function ConfirmationCard({
               ? "Cancelled"
               : expired
                 ? "Expired"
-                : remainingSeconds !== null
-                  ? `Expires in ${formatRemaining(remainingSeconds)}`
-                  : "Awaiting confirmation"}
+                : blocked
+                  ? "Blocked"
+                  : remainingSeconds !== null
+                    ? `Expires in ${formatRemaining(remainingSeconds)}`
+                    : "Awaiting confirmation"}
         </span>
       </div>
 
@@ -90,6 +95,52 @@ export function ConfirmationCard({
         </p>
       ) : null}
 
+      {blockers.length > 0 ? (
+        <div className="mt-2 rounded-md border border-red-200 bg-red-50/80 px-2 py-1.5 dark:border-red-900/60 dark:bg-red-950/30">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-red-700 dark:text-red-300">
+            Blocked by safety checks
+          </p>
+          <ul className="mt-1 space-y-1">
+            {blockers.map((blocker) => (
+              <li
+                key={`${blocker.code}:${blocker.message}`}
+                className="text-[11px] text-red-800 dark:text-red-200"
+              >
+                <p>{blocker.message}</p>
+                {blocker.messageTa ? (
+                  <p className="text-red-700/80 dark:text-red-300/80">
+                    {blocker.messageTa}
+                  </p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {warnings.length > 0 ? (
+        <div className="mt-2 rounded-md border border-amber-200 bg-amber-100/60 px-2 py-1.5 dark:border-amber-900/60 dark:bg-amber-950/40">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-amber-800 dark:text-amber-200">
+            Safety warnings
+          </p>
+          <ul className="mt-1 space-y-1">
+            {warnings.map((warning) => (
+              <li
+                key={`${warning.code}:${warning.message}`}
+                className="text-[11px] text-amber-900 dark:text-amber-100"
+              >
+                <p>{warning.message}</p>
+                {warning.messageTa ? (
+                  <p className="text-amber-800/80 dark:text-amber-200/80">
+                    {warning.messageTa}
+                  </p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       {state === "confirmed" ? (
         <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-300">
           Confirmation sent. The assistant is executing this command now.
@@ -102,6 +153,16 @@ export function ConfirmationCard({
         <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
           This confirmation expired. Ask the assistant to prepare the command
           again.
+        </p>
+      ) : blocked ? (
+        <p className="mt-2 text-xs text-red-700 dark:text-red-300">
+          This command cannot be confirmed while a safety blocker is active.
+          Ask the assistant to check the device again.
+        </p>
+      ) : warnings.length > 0 ? (
+        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+          Review the safety warnings above. Nothing has been executed yet;
+          confirming sends a new request with this single-use token.
         </p>
       ) : (
         <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
@@ -119,11 +180,13 @@ export function ConfirmationCard({
         >
           {disabled && state === "confirmed"
             ? "Executing..."
-            : "Confirm & Execute"}
+            : blocked
+              ? "Blocked"
+              : "Confirm & Execute"}
         </button>
         <button
           type="button"
-          disabled={!active}
+          disabled={Boolean(state)}
           onClick={onCancel}
           className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-200 dark:hover:bg-amber-950/40"
         >

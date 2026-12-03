@@ -4,6 +4,13 @@ import { canAccessOwner, getAuthenticatedUser } from "@/lib/api-auth";
 import { recordAuditLog } from "@/lib/audit-log";
 import { isControllableDeviceType } from "@/lib/device-control";
 import {
+  buildSafetyAuditContext,
+  evaluateDeviceSafety,
+  firstSafetyMessage,
+  type DeviceSafetyResult,
+} from "@/lib/device-safety";
+import { loadDeviceSafetyCache } from "@/lib/device-safety-cache";
+import {
   badRequestResponse,
   isObjectId,
   notFoundResponse,
@@ -68,6 +75,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     farmId: string;
   } | null = null;
   let mqttPublished = false;
+  let safety: DeviceSafetyResult | null = null;
 
   try {
     const device = await prisma.device.findUnique({
@@ -121,6 +129,50 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return badRequestResponse("This device cannot be switched on or off");
     }
 
+    const cached = await loadDeviceSafetyCache(device.farm.id, device.id);
+    safety = evaluateDeviceSafety({
+      device,
+      command,
+      status: cached.status,
+      telemetry: cached.telemetry,
+      rainDevices: cached.rainDevices,
+    });
+
+    if (!safety.allowed) {
+      const reason = firstSafetyMessage(safety);
+
+      await recordAuditLog({
+        ...auditActor,
+        source: "HTTP_DEVICE_COMMAND",
+        action: "device.command",
+        farmId: device.farm.id,
+        deviceId: device.id,
+        outcome: "failure",
+        summary: `Blocked ${command} for ${device.name}: ${reason ?? "safety check failed"}`,
+        input: { command },
+        context: {
+          deviceName: device.name,
+          deviceType: device.type,
+          cacheDegraded: cached.cacheDegraded,
+          safety: buildSafetyAuditContext(safety),
+        },
+        errorCode: "SAFETY_BLOCKED",
+        errorMessage: reason,
+        durationMs: Date.now() - startedAt,
+      });
+
+      return NextResponse.json(
+        {
+          error:
+            reason ??
+            "This command is blocked by the device safety checks. Nothing was executed.",
+          code: "SAFETY_BLOCKED",
+          safety,
+        },
+        { status: 409 },
+      );
+    }
+
     try {
       await sendDeviceCommand(device.farm.id, device.id, { state: command });
       mqttPublished = true;
@@ -138,6 +190,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           deviceName: device.name,
           deviceType: device.type,
           mqttPublished: false,
+          safety: safety ? buildSafetyAuditContext(safety) : null,
         },
         errorCode: "MQTT_PUBLISH_FAILED",
         errorMessage: error instanceof Error ? error.message : String(error),
@@ -190,6 +243,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         deviceType: device.type,
         mqttPublished,
         statusCached: true,
+        safety: safety ? buildSafetyAuditContext(safety) : null,
       },
       durationMs: Date.now() - startedAt,
     });
@@ -197,6 +251,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     return NextResponse.json({
       deviceId: device.id,
       command,
+      safety,
     });
   } catch (error) {
     await recordAuditLog({
@@ -214,6 +269,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         deviceName: deviceAudit?.name ?? null,
         deviceType: deviceAudit?.type ?? null,
         mqttPublished,
+        safety: safety ? buildSafetyAuditContext(safety) : null,
       },
       errorCode: mqttPublished ? "POST_COMMAND_FAILED" : "COMMAND_FAILED",
       errorMessage: error instanceof Error ? error.message : String(error),

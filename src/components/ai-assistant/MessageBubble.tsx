@@ -2,7 +2,11 @@
 
 import { ConfirmationCard } from "./ConfirmationCard";
 import { Markdown } from "./Markdown";
-import { collectPendingConfirmations } from "./confirmations";
+import { SafetyNoticeCard } from "./SafetyNoticeCard";
+import {
+  collectPendingConfirmations,
+  parseSafetyNotice,
+} from "./confirmations";
 import { SparkleIcon } from "./icons";
 import type {
   AssistantMessage,
@@ -95,6 +99,9 @@ export function MessageBubble({
   }
 
   const confirmations = collectPendingConfirmations(message);
+  const safetyNotices = message.tools
+    .map(parseSafetyNotice)
+    .filter((notice): notice is NonNullable<typeof notice> => Boolean(notice));
   const showTyping =
     isStreaming &&
     !message.text &&
@@ -125,6 +132,10 @@ export function MessageBubble({
         ) : null}
 
         <ToolActivityList message={message} />
+
+        {safetyNotices.map((notice) => (
+          <SafetyNoticeCard key={notice.toolCallId} notice={notice} />
+        ))}
 
         {confirmations.map((confirmation) => (
           <ConfirmationCard

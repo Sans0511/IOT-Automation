@@ -369,6 +369,17 @@ export function useIoTAssistant() {
       ...current,
       [confirmation.id]: "cancelled",
     }));
+
+    // Consume the single-use token and record the rejection server-side.
+    void fetch(
+      `/api/ai/confirmations/${encodeURIComponent(confirmation.id)}/cancel`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+      },
+    ).catch(() => {
+      // The token expires on its own if the audit/cancel request fails.
+    });
   }
 
   return {

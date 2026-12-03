@@ -4,31 +4,27 @@ import {
   consumeDeviceCommandConfirmation,
   createDeviceCommandConfirmation,
 } from "@/ai/device-confirmations";
-import { errorMessage, withTimeout } from "@/ai/utils";
+import { errorMessage } from "@/ai/utils";
 import { canAccessOwner, type AuthenticatedUser } from "@/lib/api-auth";
 import {
   isControllableDeviceType,
   type DeviceCommand,
 } from "@/lib/device-control";
+import { evaluateConfirmationGate } from "@/lib/device-confirmation-gate";
 import { recordAuditLog } from "@/lib/audit-log";
+import {
+  buildSafetyAuditContext,
+  evaluateDeviceSafety,
+  firstSafetyMessage,
+} from "@/lib/device-safety";
+import { loadDeviceSafetyCache } from "@/lib/device-safety-cache";
 import { persistDeviceStatusHistory } from "@/lib/device-history";
 import { COMMAND_STATUS_FRESH_MS, millisecondsToSeconds } from "@/lib/freshness";
 import { logError, logWarn } from "@/lib/logger";
 import { sendDeviceCommand } from "@/lib/mqttClient";
 import { prisma } from "@/lib/prisma";
-import {
-  cacheDeviceStatus,
-  getRedis,
-  publishDeviceStatus,
-} from "@/lib/redis";
-import {
-  deviceMessageKey,
-  parseDeviceMessageEnvelope,
-  resolveDeviceRuntimeStatus,
-  type DeviceMessageEnvelope,
-} from "@/lib/telemetry";
-
-const REDIS_TIMEOUT_MS = 2_000;
+import { cacheDeviceStatus, publishDeviceStatus } from "@/lib/redis";
+import type { DeviceMessageEnvelope } from "@/lib/telemetry";
 
 const objectIdSchema = z
   .string()
@@ -84,41 +80,81 @@ function commandLabel(state: DeviceCommand, deviceType: string): string {
   return state === "ON" ? "turn on" : "turn off";
 }
 
-async function readLatestDeviceMessage(
-  farmId: string,
-  deviceId: string,
-): Promise<{
-  status: DeviceMessageEnvelope | null;
-  telemetry: DeviceMessageEnvelope | null;
-  cacheDegraded: boolean;
-}> {
-  try {
-    const values = await withTimeout(
-      (async () => {
-        const redis = await getRedis();
-        return redis.mGet([
-          deviceMessageKey(farmId, deviceId, "status"),
-          deviceMessageKey(farmId, deviceId, "telemetry"),
-        ]);
-      })(),
-      REDIS_TIMEOUT_MS,
-      "AI device control cache read",
-    );
+function blockedCommandResult(
+  safety: ReturnType<typeof evaluateDeviceSafety>,
+  device: ControllableDevice,
+  confirmationConsumed: boolean,
+) {
+  return {
+    ok: false as const,
+    status: "blocked" as const,
+    code: "SAFETY_BLOCKED" as const,
+    error: `Command blocked by safety checks: ${
+      firstSafetyMessage(safety) ?? "the device is not safe to control."
+    } Nothing was executed.`,
+    confirmationConsumed,
+    device: {
+      id: device.id,
+      name: device.name,
+      type: device.type,
+      farmId: device.farmId,
+      farmName: device.farm.name,
+    },
+    action: {
+      deviceId: device.id,
+      deviceName: device.name,
+      deviceType: device.type,
+      farmId: device.farmId,
+      farmName: device.farm.name,
+      requestedState: safety.command,
+      requestedLabel: commandLabel(safety.command, device.type),
+    },
+    requestedState: safety.command,
+    currentState: safety.currentState,
+    safety,
+  };
+}
 
-    return {
-      status: values[0] ? parseDeviceMessageEnvelope(values[0]) : null,
-      telemetry: values[1] ? parseDeviceMessageEnvelope(values[1]) : null,
-      cacheDegraded: false,
-    };
-  } catch (error) {
-    logWarn("ai_device_control_cache_unavailable", {
-      error: errorMessage(error),
-      farmId,
-      deviceId,
-    });
-
-    return { status: null, telemetry: null, cacheDegraded: true };
-  }
+/**
+ * Records a rejected or abandoned confirmation attempt with the command
+ * action. The confirmation token itself is never written to the audit log.
+ */
+async function recordExecutionRejection(
+  user: AuthenticatedUser,
+  context: ControlToolContext,
+  {
+    code,
+    error,
+    farmId = null,
+    deviceId = null,
+    state = null,
+    details,
+    durationMs,
+  }: {
+    code: string;
+    error: string;
+    farmId?: string | null;
+    deviceId?: string | null;
+    state?: DeviceCommand | null;
+    details?: unknown;
+    durationMs?: number;
+  },
+): Promise<void> {
+  await recordAuditLog({
+    ...auditActor(user, context),
+    source: "AI_CONTROL",
+    action: "device.command",
+    toolName: "confirmAndExecuteDeviceCommand",
+    farmId,
+    deviceId,
+    outcome: "failure",
+    summary: `Device command execution rejected: ${code}`,
+    input: { deviceId, state },
+    context: details,
+    errorCode: code,
+    errorMessage: error,
+    durationMs,
+  });
 }
 
 async function findControllableDevice(
@@ -164,22 +200,6 @@ async function findControllableDevice(
   }
 
   return { ok: true, device };
-}
-
-function summarizeCurrentState(
-  device: ControllableDevice,
-  status: DeviceMessageEnvelope | null,
-  telemetry: DeviceMessageEnvelope | null,
-) {
-  const runtime = resolveDeviceRuntimeStatus(device.type, status, telemetry);
-
-  return {
-    state: runtime.state,
-    active: runtime.active,
-    stale: runtime.stale,
-    online: runtime.online,
-    observedAt: status?.receivedAt ?? telemetry?.receivedAt ?? null,
-  };
 }
 
 /**
@@ -232,7 +252,7 @@ export function createDeviceControlTools(context: ControlToolContext) {
   return {
     prepareDeviceCommand: tool({
       description:
-        "Prepare a controllable pump/valve command for explicit user confirmation. This tool NEVER executes MQTT commands. Use it first when a user asks to turn a pump/valve ON or OFF. It validates access, checks the device is controllable, reads current cached status, and returns a short-lived confirmationId. After calling it, clearly ask the user to confirm the exact action; do not execute until they explicitly confirm.",
+        "Prepare a controllable pump/valve command for explicit user confirmation. This tool NEVER executes MQTT commands. Use it first when a user asks to turn a pump/valve ON or OFF. It validates access, checks the device is controllable, runs pre-execution safety checks (offline, stale/no-data, active rain, redundant state), reads current cached status, and returns either a short-lived confirmationId with warnings or a blocked safety result. If blocked, do not execute; explain the blockers to the user. If allowed, clearly ask the user to confirm the exact action and mention any warnings.",
       inputSchema: z.object({
         deviceId: objectIdSchema.describe(
           "The controllable device id to prepare a command for.",
@@ -264,12 +284,41 @@ export function createDeviceControlTools(context: ControlToolContext) {
         }
 
         const { device } = found;
-        const cached = await readLatestDeviceMessage(device.farmId, device.id);
-        const currentState = summarizeCurrentState(
+        const cached = await loadDeviceSafetyCache(device.farmId, device.id);
+        const safety = evaluateDeviceSafety({
           device,
-          cached.status,
-          cached.telemetry,
-        );
+          command: state,
+          status: cached.status,
+          telemetry: cached.telemetry,
+          rainDevices: cached.rainDevices,
+        });
+
+        if (!safety.allowed) {
+          const reason = firstSafetyMessage(safety);
+
+          await recordAuditLog({
+            ...auditActor(user, context),
+            source: "AI_CONTROL",
+            action: "device.command.prepare",
+            toolName: "prepareDeviceCommand",
+            farmId: device.farmId,
+            deviceId: device.id,
+            outcome: "failure",
+            summary: `Blocked ${commandLabel(state, device.type)} for ${device.name}: ${reason ?? "safety check failed"}`,
+            input: { deviceId, state },
+            context: {
+              deviceName: device.name,
+              deviceType: device.type,
+              farmName: device.farm.name,
+              cacheDegraded: cached.cacheDegraded,
+              safety: buildSafetyAuditContext(safety),
+            },
+            errorCode: "SAFETY_BLOCKED",
+            errorMessage: reason,
+          });
+
+          return blockedCommandResult(safety, device, false);
+        }
 
         let confirmation;
 
@@ -298,6 +347,11 @@ export function createDeviceControlTools(context: ControlToolContext) {
             outcome: "error",
             summary: "Device command preparation failed",
             input: { deviceId, state },
+            context: {
+              deviceName: device.name,
+              deviceType: device.type,
+              safety: buildSafetyAuditContext(safety),
+            },
             errorCode: "CONFIRMATION_UNAVAILABLE",
             errorMessage: errorMessage(error),
           });
@@ -318,14 +372,18 @@ export function createDeviceControlTools(context: ControlToolContext) {
           farmId: device.farmId,
           deviceId: device.id,
           outcome: "success",
-          summary: `Prepared ${commandLabel(state, device.type)} for ${device.name}`,
+          summary: `Prepared ${commandLabel(state, device.type)} for ${device.name}${
+            safety.warnings.length > 0
+              ? ` with ${safety.warnings.length} safety warning(s)`
+              : ""
+          }`,
           input: { deviceId, state },
           context: {
             deviceName: device.name,
             deviceType: device.type,
             farmName: device.farm.name,
-            currentState,
             cacheDegraded: cached.cacheDegraded,
+            safety: buildSafetyAuditContext(safety),
           },
         });
 
@@ -344,22 +402,16 @@ export function createDeviceControlTools(context: ControlToolContext) {
             requestedState: state,
             requestedLabel: commandLabel(state, device.type),
           },
-          currentState,
+          currentState: safety.currentState,
           cacheDegraded: cached.cacheDegraded,
-          safety: {
-            executed: false,
-            requiresExplicitUserConfirmation: true,
-            replayable: false,
-            instruction:
-              "Ask the user to explicitly confirm this exact action. Only call confirmAndExecuteDeviceCommand after the user clearly confirms, and pass this confirmationId, deviceId, and state unchanged.",
-          },
+          safety,
         };
       },
     }),
 
     confirmAndExecuteDeviceCommand: tool({
       description:
-        "Execute a previously prepared device command ONLY after the user has explicitly confirmed. Requires the confirmationId, deviceId, and state from prepareDeviceCommand. This tool verifies the confirmation token belongs to the current user, has not expired, was not created in the same request, re-checks ownership and device type, sends the MQTT command, and consumes the token so it cannot be replayed.",
+        "Execute a previously prepared device command ONLY after the user has explicitly confirmed. Requires the confirmationId, deviceId, and state from prepareDeviceCommand. This tool verifies the confirmation token belongs to the current user, has not expired, was not created in the same request, re-checks ownership, device type, and live safety conditions, then sends the MQTT command and consumes the token so it cannot be replayed. It can return status blocked if conditions changed; report the blockers and do not retry the consumed confirmation.",
       inputSchema: z.object({
         confirmationId: confirmationIdSchema,
         deviceId: objectIdSchema.describe(
@@ -375,47 +427,68 @@ export function createDeviceControlTools(context: ControlToolContext) {
           await consumeDeviceCommandConfirmation(confirmationId);
 
         if (!confirmation) {
+          const error =
+            "Confirmation is missing, expired, already used, or could not be validated. Prepare the command again and ask the user to confirm.";
+
+          await recordExecutionRejection(user, context, {
+            code: "CONFIRMATION_INVALID",
+            error,
+            deviceId,
+            state,
+            details: { reason: "missing_expired_or_used" },
+            durationMs: Date.now() - startedAt,
+          });
+
           return {
             ok: false,
             code: "CONFIRMATION_INVALID",
-            error:
-              "Confirmation is missing, expired, already used, or could not be validated. Prepare the command again and ask the user to confirm.",
+            error,
           };
         }
 
-        if (confirmation.userId !== user.id) {
-          return {
-            ok: false,
-            code: "CONFIRMATION_FORBIDDEN",
-            error:
-              "Confirmation does not belong to the current user. Prepare the command again.",
-          };
-        }
+        const gate = evaluateConfirmationGate({
+          confirmation,
+          userId: user.id,
+          requestId,
+          requestedDeviceId: deviceId,
+          requestedState: state,
+        });
 
-        if (
-          confirmation.deviceId !== deviceId ||
-          confirmation.state !== state
-        ) {
-          return {
-            ok: false,
-            code: "CONFIRMATION_MISMATCH",
-            error:
-              "Confirmation details do not match the requested device or state. Prepare the command again.",
-          };
-        }
+        if (!gate.ok) {
+          await recordExecutionRejection(user, context, {
+            code: gate.code,
+            error: gate.error,
+            farmId: confirmation.farmId,
+            deviceId: confirmation.deviceId,
+            state: confirmation.state,
+            details: {
+              reason: gate.code,
+              requestedDeviceId: deviceId,
+              requestedState: state,
+            },
+            durationMs: Date.now() - startedAt,
+          });
 
-        if (confirmation.createdInRequestId === requestId) {
           return {
             ok: false,
-            code: "SAME_REQUEST",
-            error:
-              "A command cannot be prepared and executed in the same request. Ask the user for explicit confirmation and execute only in a later request.",
+            code: gate.code,
+            error: gate.error,
           };
         }
 
         const found = await findControllableDevice(user, confirmation.deviceId);
 
         if (!found.ok) {
+          await recordExecutionRejection(user, context, {
+            code: found.code,
+            error: found.error,
+            farmId: confirmation.farmId,
+            deviceId: confirmation.deviceId,
+            state: confirmation.state,
+            details: { reason: "device_unavailable" },
+            durationMs: Date.now() - startedAt,
+          });
+
           return {
             ok: false,
             code: found.code,
@@ -430,13 +503,68 @@ export function createDeviceControlTools(context: ControlToolContext) {
           device.farmId !== confirmation.farmId ||
           device.id !== confirmation.deviceId
         ) {
+          const error =
+            "The device no longer matches the prepared confirmation. Prepare the command again.";
+
+          await recordExecutionRejection(user, context, {
+            code: "DEVICE_CHANGED",
+            error,
+            farmId: device.farmId,
+            deviceId: device.id,
+            state: confirmation.state,
+            details: {
+              reason: "device_changed",
+              confirmedFarmId: confirmation.farmId,
+              confirmedDeviceId: confirmation.deviceId,
+            },
+            durationMs: Date.now() - startedAt,
+          });
+
           return {
             ok: false,
             code: "DEVICE_CHANGED",
-            error:
-              "The device no longer matches the prepared confirmation. Prepare the command again.",
+            error,
             confirmationConsumed: true,
           };
+        }
+
+        const cached = await loadDeviceSafetyCache(device.farmId, device.id);
+        const safety = evaluateDeviceSafety({
+          device,
+          command: confirmation.state,
+          status: cached.status,
+          telemetry: cached.telemetry,
+          rainDevices: cached.rainDevices,
+        });
+
+        if (!safety.allowed) {
+          const reason = firstSafetyMessage(safety);
+
+          await recordAuditLog({
+            ...auditActor(user, context),
+            source: "AI_CONTROL",
+            action: "device.command",
+            toolName: "confirmAndExecuteDeviceCommand",
+            farmId: device.farmId,
+            deviceId: device.id,
+            outcome: "failure",
+            summary: `Blocked ${commandLabel(confirmation.state, device.type)} for ${device.name}: ${reason ?? "safety check failed"}`,
+            input: { deviceId, state: confirmation.state },
+            context: {
+              deviceName: device.name,
+              deviceType: device.type,
+              farmName: device.farm.name,
+              confirmationConsumed: true,
+              mqttPublished: false,
+              cacheDegraded: cached.cacheDegraded,
+              safety: buildSafetyAuditContext(safety),
+            },
+            errorCode: "SAFETY_BLOCKED",
+            errorMessage: reason,
+            durationMs: Date.now() - startedAt,
+          });
+
+          return blockedCommandResult(safety, device, true);
         }
 
         try {
@@ -468,6 +596,7 @@ export function createDeviceControlTools(context: ControlToolContext) {
               deviceType: device.type,
               confirmationConsumed: true,
               mqttPublished: false,
+              safety: buildSafetyAuditContext(safety),
             },
             errorCode: "MQTT_PUBLISH_FAILED",
             errorMessage: errorMessage(error),
@@ -487,6 +616,7 @@ export function createDeviceControlTools(context: ControlToolContext) {
               farmName: device.farm.name,
             },
             requestedState: confirmation.state,
+            safety,
           };
         }
 
@@ -522,6 +652,7 @@ export function createDeviceControlTools(context: ControlToolContext) {
             confirmationConsumed: true,
             mqttPublished: true,
             statusCached,
+            safety: buildSafetyAuditContext(safety),
           },
           durationMs: Date.now() - startedAt,
         });
@@ -540,6 +671,8 @@ export function createDeviceControlTools(context: ControlToolContext) {
             farmName: device.farm.name,
           },
           requestedState: confirmation.state,
+          currentState: safety.currentState,
+          safety,
           message: `Command sent: ${commandLabel(confirmation.state, device.type)} ${device.name}.`,
         };
       },

@@ -11,10 +11,15 @@ import {
   type DeviceCommandTarget,
   type PendingDeviceCommand,
 } from "@/lib/device-control";
+import {
+  evaluateDeviceSafety,
+  type DeviceSafetyResult,
+} from "@/lib/device-safety";
 import type { FarmLayoutDevice } from "@/lib/farm-layout";
 import type { PublishedFarm } from "@/lib/published-layout";
 import {
   getDeviceRuntimeStatus,
+  isRainDeviceType,
   parseDeviceMessageEnvelope,
   resolveDeviceRuntimeStatus,
   type DeviceMessageEnvelope,
@@ -44,6 +49,8 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
     useState<StatusConnectionState>("connecting");
   const [pendingCommand, setPendingCommand] =
     useState<PendingDeviceCommand | null>(null);
+  const [commandSafety, setCommandSafety] =
+    useState<DeviceSafetyResult | null>(null);
   const [commandBusy, setCommandBusy] = useState(false);
   const [commandError, setCommandError] = useState<string | null>(null);
   const [commandNotice, setCommandNotice] = useState<string | null>(null);
@@ -170,8 +177,26 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
       return;
     }
 
+    const rainDevices = (devices ?? [])
+      .filter((farmDevice) => isRainDeviceType(farmDevice.type))
+      .map((farmDevice) => ({
+        id: farmDevice.id,
+        name: farmDevice.name,
+        type: farmDevice.type,
+        status: statuses[farmDevice.id],
+        telemetry: telemetry[farmDevice.id],
+      }));
+    const safety = evaluateDeviceSafety({
+      device,
+      command,
+      status: statuses[device.id],
+      telemetry: telemetry[device.id],
+      rainDevices,
+    });
+
     setCommandNotice(null);
     setCommandError(null);
+    setCommandSafety(safety);
     setPendingCommand({ device, command });
   }
 
@@ -203,16 +228,35 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
           body: JSON.stringify({ command: target.command }),
         },
       );
-      const data = (await response.json()) as { error?: string };
+      const data = (await response.json()) as {
+        error?: string;
+        safety?: DeviceSafetyResult | null;
+      };
 
-      if (!response.ok) {
-        throw new Error(data.error ?? "Unable to send command");
+      if (data.safety) {
+        setCommandSafety(data.safety);
       }
 
+      if (!response.ok) {
+        setCommandError(data.error ?? "Unable to send command");
+        return;
+      }
+
+      const warnings = data.safety?.warnings ?? [];
+
       setCommandNotice(
-        `${target.device.name} ${target.command} command sent.`,
+        warnings.length > 0
+          ? `${target.device.name} ${target.command} command sent with ${warnings.length} safety warning(s): ${warnings
+              .map((warning) =>
+                warning.messageTa
+                  ? `${warning.message} (${warning.messageTa})`
+                  : warning.message,
+              )
+              .join(" ")}`
+          : `${target.device.name} ${target.command} command sent.`,
       );
       setPendingCommand(null);
+      setCommandSafety(null);
     } catch (error) {
       setCommandError(
         error instanceof Error ? error.message : "Unable to send command",
@@ -301,10 +345,12 @@ export function PublishedLayoutPanel({ farm }: { farm: PublishedFarm | null }) {
 
       <DeviceCommandDialog
         pending={pendingCommand}
+        safety={commandSafety}
         busy={commandBusy}
         error={commandError}
         onCancel={() => {
           setPendingCommand(null);
+          setCommandSafety(null);
           setCommandError(null);
         }}
         onConfirm={() => void confirmCommand()}

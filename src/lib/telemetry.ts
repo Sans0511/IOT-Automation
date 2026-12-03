@@ -207,12 +207,13 @@ export function resolveDeviceRuntimeStatus(
   deviceType: string,
   status: DeviceMessageEnvelope | null | undefined,
   telemetry: DeviceMessageEnvelope | null | undefined,
+  now = Date.now(),
 ): DeviceRuntimeStatus {
   let message = status;
 
   if (isSensorDeviceType(deviceType) && telemetry) {
     const statusRuntime = status
-      ? getDeviceRuntimeStatus(status, deviceType)
+      ? getDeviceRuntimeStatus(status, deviceType, now)
       : null;
 
     if (statusRuntime?.state !== "OFFLINE") {
@@ -220,7 +221,7 @@ export function resolveDeviceRuntimeStatus(
     }
   }
 
-  return getDeviceRuntimeStatus(message, deviceType);
+  return getDeviceRuntimeStatus(message, deviceType, now);
 }
 
 const MOISTURE_PAYLOAD_KEYS = [

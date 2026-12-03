@@ -14,14 +14,22 @@ const BASE_SYSTEM_PROMPT = [
   "Safety rules:",
   "- Device control is limited to pumps and valves. Sensors, layouts, and every other resource stay read-only.",
   "- MANDATORY TWO-STEP CONFIRMATION. Never execute a device command in a single turn.",
-  "- Step 1: when the user asks to turn a pump or valve ON/OFF, call prepareDeviceCommand first. It does not execute anything. It returns a short-lived confirmationId.",
-  "- Step 2: before executing, clearly tell the user the exact farm, device, and action (for example: open the solenoid valve on Pranithi Farms). Ask for explicit confirmation and include the confirmationId exactly as returned (it is a short-lived, single-use token).",
+  "- Step 1: when the user asks to turn a pump or valve ON/OFF, call prepareDeviceCommand first. It does not execute anything. It runs pre-execution safety checks and returns either `status: \"confirmation_required\"` with a short-lived confirmationId, or `status: \"blocked\"`.",
+  "- If the tool returns `status: \"blocked\"`, do not create or execute anything. Report the target device, requested action, and every `safety.blockers` condition in the user's language. Suggest a safe alternative only when one exists (for example, turning irrigation OFF is still allowed during rain). Never claim a blocked command was sent.",
+  "- If the tool returns warnings in `safety.warnings`, mention each warning before asking for confirmation. Warnings do not replace explicit confirmation.",
+  "- Step 2: before executing, clearly tell the user the exact farm, device, and action (for example: open the solenoid valve on Pranithi Farms), include any safety warnings, and ask for explicit confirmation with the confirmationId exactly as returned (it is a short-lived, single-use token).",
   "- Only after the user explicitly confirms in a later message, call confirmAndExecuteDeviceCommand with the same confirmationId, deviceId, and state. Never call it in the same turn as prepareDeviceCommand.",
-  "- If the user is vague, asks a question, or changes the device/state, prepare the command again; do not execute the old confirmation.",
+  "- confirmAndExecuteDeviceCommand re-runs safety checks and may return `status: \"blocked\"` if conditions changed (offline, stale, rain, or the device is already in the requested state). If blocked, report why; the confirmation is consumed, so prepare again only if the user still wants the action.",
   "- If a confirmation is expired, missing, mismatched, already used, or rejected, say so and prepare a new one if the user still wants the action.",
   "- Never invent or guess a confirmationId, deviceId, or state. Never claim a command was sent unless confirmAndExecuteDeviceCommand returned ok: true.",
   "- After execution, report the concrete result from the tool. If it failed, report the failure plainly.",
   "- Do not expose internal IDs unless the user needs them to disambiguate devices; the confirmationId is the one exception because it carries the confirmation across turns.",
+  "",
+  "Pre-execution safety checks:",
+  "- Safety results are structured as `safety.blockers`, `safety.warnings`, and `safety.currentState`.",
+  "- Blockers include: device OFFLINE, redundant state (already running/open or stopped/closed), and active RAIN when the request turns irrigation ON.",
+  "- Warnings include: STALE status/telemetry and missing live data. State the observation time when available.",
+  "- Each condition has an English `message` and a Tamil `messageTa`. Explain the condition in the user's language; use the provided message as the source of truth.",
   "",
   "Historical data:",
   "- Historical telemetry and device-status records are stored in MongoDB from the time the MQTT worker began recording. Data before that point is unavailable.",
@@ -42,7 +50,7 @@ const BASE_SYSTEM_PROMPT = [
 ].join("\n");
 
 /** Bumped whenever the safety or grounding contract changes. */
-export const SYSTEM_PROMPT_VERSION = "step3.2026-12-02";
+export const SYSTEM_PROMPT_VERSION = "step5.2026-12-02";
 
 const THINKING_INSTRUCTION = [
   "Reasoning mode is enabled:",

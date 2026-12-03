@@ -2,15 +2,58 @@
 
 import { useEffect } from "react";
 import type { PendingDeviceCommand } from "@/lib/device-control";
+import type { DeviceSafetyResult } from "@/lib/device-safety";
+
+function SafetyConditions({
+  title,
+  conditions,
+  tone,
+}: {
+  title: string;
+  conditions: DeviceSafetyResult["blockers"];
+  tone: "blocker" | "warning";
+}) {
+  if (conditions.length === 0) {
+    return null;
+  }
+
+  const classes =
+    tone === "blocker"
+      ? "border-red-200 bg-red-50 text-red-800"
+      : "border-amber-200 bg-amber-50 text-amber-900";
+
+  return (
+    <div className={`mt-3 rounded-lg border px-3 py-2 ${classes}`}>
+      <p className="text-[10px] font-semibold uppercase tracking-[0.14em]">
+        {title}
+      </p>
+      <ul className="mt-1 space-y-1">
+        {conditions.map((condition) => (
+          <li
+            key={`${condition.code}:${condition.message}`}
+            className="text-xs"
+          >
+            <p>{condition.message}</p>
+            {condition.messageTa ? (
+              <p className="text-[11px] opacity-80">{condition.messageTa}</p>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 export function DeviceCommandDialog({
   pending,
+  safety,
   busy,
   error,
   onCancel,
   onConfirm,
 }: {
   pending: PendingDeviceCommand | null;
+  safety: DeviceSafetyResult | null;
   busy: boolean;
   error: string | null;
   onCancel: () => void;
@@ -35,6 +78,13 @@ export function DeviceCommandDialog({
     return null;
   }
 
+  const blocked = Boolean(safety && !safety.allowed);
+  const isValve =
+    pending.device.type === "SOLENOID_VALVE" ||
+    pending.device.type === "VALVE";
+  const onLabel = isValve ? "open" : "turn ON";
+  const offLabel = isValve ? "close" : "turn OFF";
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-emerald-950/60 p-4"
@@ -53,12 +103,40 @@ export function DeviceCommandDialog({
           Confirm manual control
         </h3>
         <p className="mt-3 text-sm text-emerald-800">
-          Turn <strong>{pending.device.name}</strong>{" "}
-          <strong>{pending.command}</strong>?
+          {pending.command === "ON" ? onLabel : offLabel}{" "}
+          <strong>{pending.device.name}</strong>?
         </p>
         <p className="mt-2 text-xs text-emerald-700">
           This publishes a command to the device MQTT topic.
         </p>
+        {safety ? (
+          <p className="mt-2 text-xs text-emerald-700">
+            Current state: <strong>{safety.currentState.state}</strong>
+            {safety.rainDetected ? " · Rain detected on this farm" : ""}
+          </p>
+        ) : null}
+
+        {safety ? (
+          <>
+            <SafetyConditions
+              title="Blocked by safety checks"
+              conditions={safety.blockers}
+              tone="blocker"
+            />
+            <SafetyConditions
+              title="Safety warnings"
+              conditions={safety.warnings}
+              tone="warning"
+            />
+          </>
+        ) : null}
+
+        {blocked ? (
+          <p className="mt-3 rounded-lg bg-red-100 px-3 py-2 text-xs text-red-800">
+            This command is blocked. Adjust the device or conditions before
+            trying again.
+          </p>
+        ) : null}
 
         {error ? (
           <p
@@ -80,7 +158,7 @@ export function DeviceCommandDialog({
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || blocked}
             onClick={onConfirm}
             className={`rounded-lg px-4 py-2 text-sm font-medium text-white transition disabled:cursor-not-allowed disabled:opacity-60 ${
               pending.command === "ON"
@@ -88,7 +166,13 @@ export function DeviceCommandDialog({
                   : "bg-emerald-800 hover:bg-emerald-900"
             }`}
           >
-            {busy ? "Sending..." : `Turn ${pending.command}`}
+            {blocked
+              ? "Blocked by safety"
+              : busy
+                ? "Sending..."
+                : pending.command === "ON"
+                  ? "Confirm ON"
+                  : "Confirm OFF"}
           </button>
         </div>
       </div>
