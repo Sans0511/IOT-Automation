@@ -104,6 +104,9 @@ export default function LoginPage() {
         return;
       }
 
+      // Drop the cached "signed out" restore result so the destination route
+      // re-validates the session created by this login.
+      resetSessionRestore();
       router.replace("/");
     } catch (caught) {
       const notice = describeNetworkFailure(caught);
@@ -204,7 +207,11 @@ export default function LoginPage() {
               Sign in to access your farm control center.
             </p>
 
-            <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+            <form
+              onSubmit={handleSubmit}
+              autoComplete="on"
+              className="mt-8 space-y-5"
+            >
               {isRestoringSession ? (
                 <p
                   role="status"
@@ -254,7 +261,6 @@ export default function LoginPage() {
                     type="email"
                     autoComplete="email"
                     required
-                    disabled={isSubmitting || isRestoringSession}
                     value={email}
                     onChange={(event) => setEmail(event.target.value)}
                     placeholder="operator@farm.io"
@@ -295,7 +301,6 @@ export default function LoginPage() {
                     type={showPassword ? "text" : "password"}
                     autoComplete="current-password"
                     required
-                    disabled={isSubmitting || isRestoringSession}
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     placeholder="••••••••"
